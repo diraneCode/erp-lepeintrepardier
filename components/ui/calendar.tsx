@@ -12,6 +12,12 @@ import {
 import { Button, buttonVariants } from "@/components/ui/button"
 import { LuChevronLeft, LuChevronRight, LuChevronDown } from "react-icons/lu"
 
+// Années proposées dans les listes déroulantes : par défaut, DayPicker s'arrête à
+// l'année en cours, ce qui bloque les dates futures (péremption, échéances…)
+const YEAR = new Date().getFullYear()
+const DEFAULT_START_MONTH = new Date(YEAR - 100, 0)
+const DEFAULT_END_MONTH = new Date(YEAR + 30, 11)
+
 function Calendar({
   className,
   classNames,
@@ -21,6 +27,8 @@ function Calendar({
   locale,
   formatters,
   components,
+  startMonth = DEFAULT_START_MONTH,
+  endMonth = DEFAULT_END_MONTH,
   ...props
 }: React.ComponentProps<typeof DayPicker> & {
   buttonVariant?: React.ComponentProps<typeof Button>["variant"]
@@ -37,6 +45,8 @@ function Calendar({
         className
       )}
       captionLayout={captionLayout}
+      startMonth={startMonth}
+      endMonth={endMonth}
       locale={locale}
       formatters={{
         formatMonthDropdown: (date) =>
