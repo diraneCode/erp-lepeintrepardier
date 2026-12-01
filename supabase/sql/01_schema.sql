@@ -509,8 +509,9 @@ create index if not exists journal_entries_date_idx on public.journal_entries (d
 
 -- -----------------------------------------------------------------------------
 -- Caisse : brouillard de caisse par site (boutique). Chaque entrée ou sortie
--- d'espèces est tracée ; le solde = entrées − sorties. Aucune ligne n'est
--- modifiable ni supprimable : une erreur se corrige par une opération inverse.
+-- d'espèces est tracée ; le solde = entrées − sorties. Seules la caissière de
+-- la boutique et l'administration corrigent une pièce, par les fonctions
+-- update_cash_movement / delete_cash_movement (journal d'activité tracé).
 -- -----------------------------------------------------------------------------
 create table if not exists public.cash_movements (
   id text primary key default gen_random_uuid()::text,

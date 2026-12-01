@@ -348,6 +348,8 @@ create or replace function app.guard_expense() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   if (select auth.uid()) is null or app.is_admin() then return new; end if;
+  -- Modification encadrée par public.update_expense (caissière de la boutique)
+  if current_setting('app.expense_edit', true) = 'on' then return new; end if;
   if new.status is distinct from old.status or new.approved_by is distinct from old.approved_by then
     raise exception 'Seul un administrateur peut approuver, rejeter ou payer une dépense' using errcode = '42501';
   end if;
@@ -950,27 +952,46 @@ create trigger cash_movement_check before insert on public.cash_movements for ea
 
 -- Après insertion : écritures des opérations saisies directement en caisse
 -- (ventes, règlements et dépenses ont déjà leurs propres écritures)
+-- Écriture d'une opération saisie directement en caisse
+-- (ventes, règlements et dépenses ont déjà leurs propres écritures)
+create or replace function app.cash_journal(m public.cash_movements) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if m.kind = 'versement_banque' then
+    perform app.add_journal(m.date, 'CA', 'Versement banque ' || m.bank_name, coalesce(nullif(m.slip_number, ''), m.number), jsonb_build_array(
+      jsonb_build_object('account', '521', 'label', 'Versement ' || m.bank_name, 'debit', m.amount, 'credit', 0),
+      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', 0, 'credit', m.amount)));
+  elsif m.kind = 'apport' then
+    perform app.add_journal(m.date, 'CA', m.label, m.number, jsonb_build_array(
+      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', m.amount, 'credit', 0),
+      jsonb_build_object('account', '521', 'label', 'Approvisionnement de caisse', 'debit', 0, 'credit', m.amount)));
+  elsif m.kind = 'autre_entree' then
+    perform app.add_journal(m.date, 'CA', m.label, m.number, jsonb_build_array(
+      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', m.amount, 'credit', 0),
+      jsonb_build_object('account', '758', 'label', 'Produits divers', 'debit', 0, 'credit', m.amount)));
+  elsif m.kind = 'autre_sortie' then
+    perform app.add_journal(m.date, 'CA', m.label, m.number, jsonb_build_array(
+      jsonb_build_object('account', '658', 'label', 'Charges diverses', 'debit', m.amount, 'credit', 0),
+      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', 0, 'credit', m.amount)));
+  end if;
+end;
+$$;
+
+-- Retire l'écriture d'une opération saisie en caisse (avant modification ou suppression)
+create or replace function app.delete_cash_journal(m public.cash_movements) returns void
+language sql volatile security definer set search_path = '' as $$
+  delete from public.journal_entries
+  where journal = 'CA'
+    and ((m.kind = 'versement_banque' and reference = coalesce(nullif(m.slip_number, ''), m.number) and label = 'Versement banque ' || m.bank_name)
+      or (m.kind in ('apport', 'autre_entree', 'autre_sortie') and reference = m.number))
+$$;
+
+-- Après insertion : écriture de l'opération et trace dans le journal d'activité
 create or replace function app.after_cash_movement() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   if (select auth.uid()) is null then return new; end if;
-  if new.kind = 'versement_banque' then
-    perform app.add_journal(new.date, 'CA', 'Versement banque ' || new.bank_name, coalesce(nullif(new.slip_number, ''), new.number), jsonb_build_array(
-      jsonb_build_object('account', '521', 'label', 'Versement ' || new.bank_name, 'debit', new.amount, 'credit', 0),
-      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', 0, 'credit', new.amount)));
-  elsif new.kind = 'apport' then
-    perform app.add_journal(new.date, 'CA', new.label, new.number, jsonb_build_array(
-      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', new.amount, 'credit', 0),
-      jsonb_build_object('account', '521', 'label', 'Approvisionnement de caisse', 'debit', 0, 'credit', new.amount)));
-  elsif new.kind = 'autre_entree' then
-    perform app.add_journal(new.date, 'CA', new.label, new.number, jsonb_build_array(
-      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', new.amount, 'credit', 0),
-      jsonb_build_object('account', '758', 'label', 'Produits divers', 'debit', 0, 'credit', new.amount)));
-  elsif new.kind = 'autre_sortie' then
-    perform app.add_journal(new.date, 'CA', new.label, new.number, jsonb_build_array(
-      jsonb_build_object('account', '658', 'label', 'Charges diverses', 'debit', new.amount, 'credit', 0),
-      jsonb_build_object('account', '571', 'label', 'Caisse', 'debit', 0, 'credit', new.amount)));
-  end if;
+  perform app.cash_journal(new);
   perform app.log('Caisse', 'Caisse', new.label || ' — ' || app.fmt_amount(new.amount) || ' FCFA');
   return new;
 end;
@@ -1007,6 +1028,189 @@ begin
           app.my_employee_id(), app.my_employee_id(), coalesce((p ->> 'hasReceipt')::boolean, false))
   returning number into v_number;
   return v_number;
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
+-- Caisse : modification et suppression par la caissière de la boutique (ou l'administration).
+-- Les opérations saisies en caisse se corrigent ici ; une dépense se corrige par
+-- update_expense / delete_expense ; ventes et règlements par leur document d'origine.
+-- -----------------------------------------------------------------------------
+create or replace function app.can_cash(p_location text) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select coalesce(app.is_admin() or (app.my_role() = 'caissiere' and p_location = app.my_location()), false)
+$$;
+
+create or replace function public.update_cash_movement(p_id text, p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_old public.cash_movements;
+  v_new public.cash_movements;
+  v_balance numeric;
+begin
+  select * into v_old from public.cash_movements where id = p_id for update;
+  if not found then raise exception 'Opération de caisse introuvable' using errcode = 'P0002'; end if;
+  if not app.can_cash(v_old.location_id) then
+    raise exception 'Accès refusé : seules la caissière de la boutique et l''administration modifient la caisse' using errcode = '42501';
+  end if;
+  if v_old.kind not in ('apport', 'autre_entree', 'versement_banque', 'autre_sortie') then
+    raise exception '%', case v_old.kind
+      when 'depense' then 'Modifiez la dépense ' || coalesce(v_old.reference, '') || ' : la caisse suivra'
+      else 'Cette opération vient d''une vente ou d''un règlement : modifiez le document d''origine' end using errcode = 'P0001';
+  end if;
+  v_new := v_old;
+  v_new.kind := coalesce(p ->> 'kind', v_old.kind);
+  if v_new.kind not in ('apport', 'autre_entree', 'versement_banque', 'autre_sortie') then
+    raise exception 'Type d''opération invalide' using errcode = 'P0001';
+  end if;
+  v_new.direction := case when v_new.kind in ('apport', 'autre_entree') then 'entree' else 'sortie' end;
+  v_new.date := coalesce((p ->> 'date')::date, v_old.date);
+  v_new.amount := coalesce((p ->> 'amount')::numeric, v_old.amount);
+  v_new.label := coalesce(nullif(trim(p ->> 'label'), ''), v_old.label);
+  v_new.note := case when p ? 'note' then nullif(trim(p ->> 'note'), '') else v_old.note end;
+  v_new.bank_name := case when v_new.kind = 'versement_banque' then coalesce(nullif(trim(p ->> 'bankName'), ''), v_old.bank_name) end;
+  v_new.bank_account := case when v_new.kind = 'versement_banque' then nullif(trim(coalesce(p ->> 'bankAccount', v_old.bank_account)), '') end;
+  v_new.deposit_mode := case when v_new.kind = 'versement_banque' then coalesce(p ->> 'depositMode', v_old.deposit_mode) end;
+  v_new.slip_number := case when v_new.kind = 'versement_banque' then nullif(trim(coalesce(p ->> 'slipNumber', v_old.slip_number)), '') end;
+  v_new.depositor := case when v_new.kind = 'versement_banque' then nullif(trim(coalesce(p ->> 'depositor', v_old.depositor)), '') end;
+
+  if v_new.amount is null or v_new.amount <= 0 then
+    raise exception 'Le montant doit être supérieur à 0' using errcode = 'P0001';
+  end if;
+  if v_new.kind = 'versement_banque' and (coalesce(v_new.bank_name, '') = '' or v_new.deposit_mode is null) then
+    raise exception 'Indiquez la banque et le mode de versement' using errcode = 'P0001';
+  end if;
+  -- Une sortie ne peut pas dépasser l'argent disponible (hors l'opération modifiée)
+  if v_new.direction = 'sortie' then
+    v_balance := app.cash_balance(v_old.location_id) + case when v_old.direction = 'sortie' then v_old.amount else -v_old.amount end;
+    if v_balance < v_new.amount then
+      raise exception 'Solde de caisse insuffisant : % FCFA disponibles', app.fmt_amount(v_balance) using errcode = 'P0001';
+    end if;
+  end if;
+
+  perform app.delete_cash_journal(v_old);
+  update public.cash_movements set
+    kind = v_new.kind, direction = v_new.direction, date = v_new.date, amount = v_new.amount, label = v_new.label, note = v_new.note,
+    bank_name = v_new.bank_name, bank_account = v_new.bank_account, deposit_mode = v_new.deposit_mode,
+    slip_number = v_new.slip_number, depositor = v_new.depositor
+  where id = p_id
+  returning * into v_new;
+  perform app.cash_journal(v_new);
+  perform app.log('Modification', 'Caisse', v_new.number || ' — ' || v_new.label || ' — ' || app.fmt_amount(v_new.amount) || ' FCFA');
+end;
+$$;
+
+create or replace function public.delete_cash_movement(p_id text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_old public.cash_movements;
+begin
+  select * into v_old from public.cash_movements where id = p_id for update;
+  if not found then raise exception 'Opération de caisse introuvable' using errcode = 'P0002'; end if;
+  if not app.can_cash(v_old.location_id) then
+    raise exception 'Accès refusé : seules la caissière de la boutique et l''administration modifient la caisse' using errcode = '42501';
+  end if;
+  if v_old.kind = 'depense' and v_old.expense_id is not null then
+    perform public.delete_expense(v_old.expense_id);
+    return;
+  end if;
+  if v_old.kind not in ('apport', 'autre_entree', 'versement_banque', 'autre_sortie', 'depense') then
+    raise exception 'Cette opération vient d''une vente ou d''un règlement : annulez ou modifiez le document d''origine' using errcode = 'P0001';
+  end if;
+  perform app.delete_cash_journal(v_old);
+  delete from public.cash_movements where id = p_id;
+  perform app.log('Suppression', 'Caisse', v_old.number || ' — ' || v_old.label || ' — ' || app.fmt_amount(v_old.amount) || ' FCFA');
+end;
+$$;
+
+-- Dépense : la caissière de la boutique (ou l'administration) la modifie, même payée ;
+-- la sortie de caisse et l'écriture suivent.
+create or replace function public.update_expense(p_id text, p jsonb)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_old public.expenses;
+  v_new public.expenses;
+  v_cash public.cash_movements;
+  v_balance numeric;
+begin
+  select * into v_old from public.expenses where id = p_id for update;
+  if not found then raise exception 'Dépense introuvable' using errcode = 'P0002'; end if;
+  v_new := v_old;
+  v_new.date := coalesce((p ->> 'date')::date, v_old.date);
+  v_new.category := coalesce(p ->> 'category', v_old.category);
+  v_new.description := coalesce(nullif(trim(p ->> 'description'), ''), v_old.description);
+  v_new.supplier := coalesce(nullif(trim(p ->> 'supplier'), ''), v_old.supplier);
+  v_new.amount := coalesce((p ->> 'amount')::numeric, v_old.amount);
+  v_new.payment_method := coalesce(p ->> 'paymentMethod', v_old.payment_method);
+  v_new.location_id := coalesce(p ->> 'locationId', v_old.location_id);
+  v_new.has_receipt := coalesce((p ->> 'hasReceipt')::boolean, v_old.has_receipt);
+  if not (app.is_admin() or (app.can_cash(v_old.location_id) and app.can_cash(v_new.location_id))) then
+    raise exception 'Accès refusé : seules la caissière de la boutique et l''administration modifient cette dépense' using errcode = '42501';
+  end if;
+  if v_new.amount is null or v_new.amount <= 0 then
+    raise exception 'Le montant doit être supérieur à 0' using errcode = 'P0001';
+  end if;
+  if v_new.payment_method = 'credit' then
+    raise exception 'Mode de paiement invalide pour une dépense' using errcode = 'P0001';
+  end if;
+
+  if v_old.status = 'payee' then
+    select * into v_cash from public.cash_movements where expense_id = p_id and kind = 'depense' limit 1;
+    -- Espèces : la nouvelle sortie doit tenir dans la caisse (l'ancienne y est remise)
+    if v_new.payment_method = 'especes' then
+      v_balance := app.cash_balance(v_new.location_id)
+                   + case when v_cash.id is not null and v_cash.location_id = v_new.location_id then v_cash.amount else 0 end;
+      if v_balance < v_new.amount then
+        raise exception 'Solde de caisse insuffisant : % FCFA disponibles', app.fmt_amount(v_balance) using errcode = 'P0001';
+      end if;
+    end if;
+    if v_cash.id is not null then
+      if v_new.payment_method = 'especes' then
+        update public.cash_movements set date = v_new.date, location_id = v_new.location_id, amount = v_new.amount,
+          label = v_new.description, client_name = v_new.supplier, reference = v_old.number
+        where id = v_cash.id;
+      else
+        delete from public.cash_movements where id = v_cash.id;
+      end if;
+    elsif v_new.payment_method = 'especes' then
+      insert into public.cash_movements (number, date, location_id, direction, kind, amount, label, reference, client_name, expense_id)
+      values ('', v_new.date, v_new.location_id, 'sortie', 'depense', v_new.amount, v_new.description, v_old.number, v_new.supplier, p_id);
+    end if;
+    -- Écriture d'achat / de trésorerie recalculée
+    delete from public.journal_entries where reference = v_old.number and journal in ('AC', 'CA', 'BQ');
+    perform app.add_journal(v_new.date,
+      case when v_new.category = 'achats' then 'AC' when v_new.payment_method = 'especes' then 'CA' else 'BQ' end,
+      v_new.description || ' — ' || v_new.supplier, v_old.number, jsonb_build_array(
+        jsonb_build_object('account', app.expense_account(v_new.category), 'label', v_new.description, 'debit', v_new.amount, 'credit', 0),
+        jsonb_build_object('account', app.treasury_account(v_new.payment_method), 'label', 'Paiement', 'debit', 0, 'credit', v_new.amount)));
+  end if;
+
+  perform set_config('app.expense_edit', 'on', true);
+  update public.expenses set
+    date = v_new.date, category = v_new.category, description = v_new.description, supplier = v_new.supplier,
+    amount = v_new.amount, payment_method = v_new.payment_method, location_id = v_new.location_id, has_receipt = v_new.has_receipt
+  where id = p_id;
+  perform set_config('app.expense_edit', 'off', true);
+  perform app.log('Modification', 'Dépenses', v_old.number || ' — ' || app.fmt_amount(v_new.amount) || ' FCFA');
+end;
+$$;
+
+-- Supprime une dépense ; payée, sa sortie de caisse et son écriture disparaissent avec elle
+create or replace function public.delete_expense(p_id text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare v_old public.expenses;
+begin
+  select * into v_old from public.expenses where id = p_id for update;
+  if not found then raise exception 'Dépense introuvable' using errcode = 'P0002'; end if;
+  if not (app.can_cash(v_old.location_id)
+          or (v_old.status = 'en_attente' and v_old.submitted_by = app.my_employee_id())) then
+    raise exception 'Accès refusé : seules la caissière de la boutique et l''administration suppriment cette dépense' using errcode = '42501';
+  end if;
+  delete from public.cash_movements where expense_id = p_id and kind = 'depense';
+  if v_old.status = 'payee' then
+    delete from public.journal_entries where reference = v_old.number and journal in ('AC', 'CA', 'BQ');
+  end if;
+  delete from public.expenses where id = p_id;
+  perform app.log('Suppression', 'Dépenses', v_old.number || ' — ' || app.fmt_amount(v_old.amount) || ' FCFA');
 end;
 $$;
 
@@ -1381,10 +1585,12 @@ grant execute on function app.my_employee_id(), app.my_role(), app.my_location()
 revoke all on function public.employee_directory(), public.create_sale(jsonb, boolean), public.cancel_sale(text), public.update_sale(text, jsonb),
   public.convert_quote_to_invoice(text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
   public.generate_followups(), public.generate_payslips(text), public.mark_notifications_read(text[]), public.nav_counters(), public.cash_expense(jsonb),
+  public.update_cash_movement(text, jsonb), public.delete_cash_movement(text), public.update_expense(text, jsonb), public.delete_expense(text),
   public.create_inventory(jsonb), public.save_inventory_counts(text, jsonb), public.validate_inventory(text), public.cancel_inventory(text),
   public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text) from public, anon;
 grant execute on function public.employee_directory(), public.create_sale(jsonb, boolean), public.cancel_sale(text), public.update_sale(text, jsonb),
   public.convert_quote_to_invoice(text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
   public.generate_followups(), public.generate_payslips(text), public.mark_notifications_read(text[]), public.nav_counters(), public.cash_expense(jsonb),
+  public.update_cash_movement(text, jsonb), public.delete_cash_movement(text), public.update_expense(text, jsonb), public.delete_expense(text),
   public.create_inventory(jsonb), public.save_inventory_counts(text, jsonb), public.validate_inventory(text), public.cancel_inventory(text),
   public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text) to authenticated;

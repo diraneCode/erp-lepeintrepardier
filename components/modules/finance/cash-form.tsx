@@ -13,7 +13,7 @@ import { useCurrentUser } from "@/hooks/use-access"
 import { formatMoney, toISODate } from "@/lib/format"
 import { BANKS, depositMode, expenseCategory, toOptions } from "@/lib/labels"
 import { uid, useStore } from "@/lib/store"
-import type { CashKind } from "@/lib/types"
+import type { CashKind, CashMovement, Expense } from "@/lib/types"
 
 /** Opérations saisies directement en caisse (les ventes et règlements arrivent automatiquement). */
 export type ManualCashKind = Extract<CashKind, "versement_banque" | "depense" | "apport" | "autre_entree" | "autre_sortie">
@@ -64,7 +64,9 @@ function CashFormDialogContent({
   locationId,
   locationName,
   kind,
-  balance,
+  balance: currentBalance,
+  movement,
+  expense,
 }: {
   open: boolean
   onOpenChange: (o: boolean) => void
@@ -73,30 +75,40 @@ function CashFormDialogContent({
   kind: ManualCashKind
   /** Solde actuel de la caisse */
   balance: number
+  /** Correction d'une opération saisie en caisse */
+  movement?: CashMovement
+  /** Correction d'une dépense payée en caisse */
+  expense?: Expense
 }) {
   const add = useStore((s) => s.add)
   const recordCashExpense = useStore((s) => s.recordCashExpense)
+  const updateCashMovement = useStore((s) => s.updateCashMovement)
+  const updateExpense = useStore((s) => s.updateExpense)
   const me = useCurrentUser()
   const form = useForm<FormValues>({ resolver: zodResolver(schema) })
+  const editing = !!movement || !!expense
+  // En correction, la sortie d'origine est remise dans le solde disponible
+  const original = movement ?? (expense ? { direction: "sortie" as const, amount: expense.amount } : undefined)
+  const balance = currentBalance + (original ? (original.direction === "sortie" ? original.amount : -original.amount) : 0)
 
   React.useEffect(() => {
     if (!open) return
     form.reset({
-      kind,
-      date: toISODate(new Date()),
-      amount: Number.NaN,
-      label: "",
-      note: "",
-      bankName: "",
-      bankAccount: "",
-      depositMode: "especes",
-      slipNumber: "",
-      depositor: me ? `${me.firstName} ${me.lastName}` : "",
-      category: "autres",
-      supplier: "",
-      hasReceipt: true,
+      kind: expense ? "depense" : (movement?.kind as ManualCashKind | undefined) ?? kind,
+      date: expense?.date ?? movement?.date ?? toISODate(new Date()),
+      amount: expense?.amount ?? movement?.amount ?? Number.NaN,
+      label: expense?.description ?? movement?.label ?? "",
+      note: movement?.note ?? "",
+      bankName: movement?.bankName ?? "",
+      bankAccount: movement?.bankAccount ?? "",
+      depositMode: movement?.depositMode ?? "especes",
+      slipNumber: movement?.slipNumber ?? "",
+      depositor: movement?.depositor ?? (me ? `${me.firstName} ${me.lastName}` : ""),
+      category: expense?.category ?? "autres",
+      supplier: expense?.supplier ?? "",
+      hasReceipt: expense?.hasReceipt ?? true,
     })
-  }, [open, kind, me, form])
+  }, [open, kind, me, form, movement, expense])
 
   const [current, amount] = useWatch({ control: form.control, name: ["kind", "amount"] })
   const def = KINDS[current ?? kind]
@@ -107,7 +119,24 @@ function CashFormDialogContent({
       form.setError("amount", { message: `Solde de caisse insuffisant : ${formatMoney(balance)} disponibles` })
       return
     }
-    if (v.kind === "depense") {
+    if (expense) {
+      const ok = await updateExpense(expense.id, { date: v.date, category: v.category, description: v.label ?? "", supplier: v.supplier ?? "", amount: v.amount, hasReceipt: v.hasReceipt })
+      if (!ok) return
+      toast.success("Dépense corrigée", { description: `${expense.number} · caisse ajustée` })
+    } else if (movement) {
+      const ok = await updateCashMovement(movement.id, {
+        kind: v.kind,
+        date: v.date,
+        amount: v.amount,
+        label: v.kind === "versement_banque" ? v.label || `Versement ${v.bankName}` : (v.label ?? ""),
+        note: v.note ?? "",
+        ...(v.kind === "versement_banque"
+          ? { bankName: v.bankName, bankAccount: v.bankAccount ?? "", depositMode: v.depositMode, slipNumber: v.slipNumber ?? "", depositor: v.depositor }
+          : {}),
+      })
+      if (!ok) return
+      toast.success("Opération corrigée", { description: `${movement.number} · ${formatMoney(v.amount)}` })
+    } else if (v.kind === "depense") {
       const number = await recordCashExpense({
         locationId,
         date: v.date,
@@ -144,15 +173,15 @@ function CashFormDialogContent({
     <FormDialog
       open={open}
       onOpenChange={onOpenChange}
-      title={def.title}
-      description={`${def.description} Caisse : ${locationName}.`}
+      title={editing ? `Corriger ${expense?.number ?? movement?.number ?? ""}` : def.title}
+      description={editing ? `Le solde, l'écriture comptable et le journal d'activité sont mis à jour. Caisse : ${locationName}.` : `${def.description} Caisse : ${locationName}.`}
       onSubmit={onSubmit}
       submitLabel="Enregistrer"
       size="lg"
     >
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted/60 px-3 py-2 text-sm">
-          <span className="text-muted-foreground">Solde actuel de la caisse</span>
+          <span className="text-muted-foreground">{editing ? "Solde disponible (hors cette opération)" : "Solde actuel de la caisse"}</span>
           <span className={exceeds ? "font-semibold text-destructive tabular" : "font-semibold tabular"}>{formatMoney(balance)}</span>
         </div>
         <FormGrid>
@@ -161,7 +190,9 @@ function CashFormDialogContent({
             name="kind"
             label="Opération"
             required
-            options={(Object.keys(KINDS) as ManualCashKind[]).map((k) => ({ value: k, label: KINDS[k].label }))}
+            disabled={!!expense}
+            // Une pièce corrigée ne devient pas une dépense (et inversement)
+            options={(Object.keys(KINDS) as ManualCashKind[]).filter((k) => !movement || k !== "depense").map((k) => ({ value: k, label: KINDS[k].label }))}
           />
           <DateField control={form.control} name="date" label="Date" required />
           <NumberField

@@ -295,8 +295,8 @@ create policy activity_insert on public.activity_logs for insert to authenticate
 
 -- -----------------------------------------------------------------------------
 -- Caisse : la caissière voit et alimente la caisse de sa boutique ;
--- l'administration voit toutes les caisses. Aucune modification ni suppression :
--- le brouillard de caisse reste intact (une erreur se corrige par une opération inverse).
+-- l'administration voit toutes les caisses. Modifications et suppressions passent
+-- uniquement par les fonctions update_cash_movement / delete_cash_movement.
 -- -----------------------------------------------------------------------------
 create policy cash_select on public.cash_movements for select to authenticated
   using ((select app.is_admin()) or ((select app.my_role()) = 'caissiere' and location_id = (select app.my_location())));

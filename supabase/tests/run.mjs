@@ -213,6 +213,52 @@ await as("admin", async () => {
   const [je] = await q(`select lines from public.journal_entries where reference = $1`, [inv.number])
   check("TVA : facture comptabilisée sans TVA (411 / 701, total après remise)", je.lines.length === 2 && je.lines[0].debit === 18000 && !je.lines.some((l) => l.account === "4431"), JSON.stringify(je.lines))
 })
+// ------------------------------------------------------------------ Caisse : modification et suppression des pièces et des dépenses
+await as("cais", async () => {
+  const cash = async () => Number((await q(`select coalesce(sum(case when direction='entree' then amount else -amount end),0) b from public.cash_movements where location_id='s1'`))[0].b)
+  const asAdmin = async (fn) => { await db.exec("reset role"); try { return await fn() } finally { await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${U.cais}', false);`) } }
+  const c0 = await cash()
+
+  // Pièce saisie en caisse : approvisionnement modifié puis supprimé
+  const [m] = await q(`insert into public.cash_movements (number, location_id, direction, kind, amount, label) values ('', 's1', 'entree', 'apport', 50000, 'Fonds de caisse') returning id, number`)
+  await q(`select public.update_cash_movement($1, $2::jsonb)`, [m.id, JSON.stringify({ amount: 80000, label: "Fonds de caisse corrigé" })])
+  check("caisse : pièce modifiée, solde ajusté", (await cash()) === c0 + 80000, String((await cash()) - c0))
+  const je = await asAdmin(() => q(`select lines from public.journal_entries where reference = $1`, [m.number]))
+  check("caisse : écriture de la pièce recalculée (une seule)", je.length === 1 && je[0].lines[0].debit === 80000, JSON.stringify(je))
+  check("caisse : sortie modifiée au-delà du solde refusée", (await fails(`select public.update_cash_movement($1, $2::jsonb)`, [m.id, JSON.stringify({ kind: "autre_sortie", amount: 999999999 })]))?.includes("Solde de caisse insuffisant"))
+  await q(`select public.delete_cash_movement($1)`, [m.id])
+  check("caisse : pièce supprimée avec son écriture", (await cash()) === c0 && (await asAdmin(() => q(`select 1 from public.journal_entries where reference = $1`, [m.number]))).length === 0)
+
+  // Dépense payée en caisse : modifiée puis supprimée
+  const [{ n }] = await q(`select public.cash_expense($1::jsonb) as n`, [JSON.stringify({ locationId: "s1", amount: 10000, category: "transport", description: "Taxi livraison", supplier: "Taxi", hasReceipt: true })])
+  const [e] = await q(`select id from public.expenses where number = $1`, [n])
+  check("dépense : sortie de caisse initiale", (await cash()) === c0 - 10000, String((await cash()) - c0))
+  await q(`select public.update_expense($1, $2::jsonb)`, [e.id, JSON.stringify({ amount: 15000, description: "Taxi livraison (aller-retour)" })])
+  const [ex] = await q(`select amount::int amount, status, description from public.expenses where id = $1`, [e.id])
+  check("dépense payée modifiée par la caissière", ex.amount === 15000 && ex.status === "payee" && ex.description === "Taxi livraison (aller-retour)", JSON.stringify(ex))
+  check("dépense modifiée : caisse ajustée", (await cash()) === c0 - 15000, String((await cash()) - c0))
+  const dj = await asAdmin(() => q(`select lines from public.journal_entries where reference = $1`, [n]))
+  check("dépense modifiée : une seule écriture au nouveau montant", dj.length === 1 && dj[0].lines[0].debit === 15000, JSON.stringify(dj))
+  const [cm] = await q(`select id from public.cash_movements where expense_id = $1`, [e.id])
+  check("caisse : pièce de dépense non modifiable directement", (await fails(`select public.update_cash_movement($1, '{"amount": 1}'::jsonb)`, [cm.id]))?.includes("Modifiez la dépense"))
+  await q(`select public.delete_cash_movement($1)`, [cm.id])
+  check("dépense supprimée depuis la caisse : dépense, sortie et écriture retirées",
+    (await cash()) === c0 && (await q(`select 1 from public.expenses where id = $1`, [e.id])).length === 0 &&
+    (await asAdmin(() => q(`select 1 from public.journal_entries where reference = $1`, [n]))).length === 0)
+
+  const [sale] = await q(`select id from public.cash_movements where kind in ('vente', 'encaissement') and location_id = 's1' limit 1`)
+  check("caisse : pièce d'une vente non modifiable", !!(await fails(`select public.update_cash_movement($1, '{"amount": 1}'::jsonb)`, [sale.id])))
+  check("caisse : pièce d'une vente non supprimable", !!(await fails(`select public.delete_cash_movement($1)`, [sale.id])))
+})
+await as("com", async () => {
+  await db.exec("reset role")
+  const [m] = await q(`select id from public.cash_movements where kind = 'apport' limit 1`)
+  const [e] = await q(`select id from public.expenses limit 1`)
+  await db.exec(`set role authenticated; select set_config('request.jwt.claim.sub', '${U.com}', false);`)
+  check("caisse : commercial ne modifie ni ne supprime une pièce", !m || (!!(await fails(`select public.update_cash_movement($1, '{"amount": 1}'::jsonb)`, [m.id])) && !!(await fails(`select public.delete_cash_movement($1)`, [m.id]))))
+  check("dépense : commercial ne modifie pas une dépense d'un site", !e || !!(await fails(`select public.update_expense($1, '{"amount": 1}'::jsonb)`, [e.id])))
+})
+
 // ------------------------------------------------------------------ Modification d'une vente
 await as("cais", async () => {
   const stock = async (pid) => (await q(`select quantity from public.stock_levels where product_id = $1 and location_id = 's1'`, [pid]))[0].quantity

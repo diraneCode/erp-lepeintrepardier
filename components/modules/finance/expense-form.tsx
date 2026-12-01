@@ -44,6 +44,7 @@ const defaults = (e?: Expense): FormValues => ({
 function ExpenseFormDialogContent({ open, onOpenChange, expense }: { open: boolean; onOpenChange: (o: boolean) => void; expense?: Expense }) {
   const add = useStore((s) => s.add)
   const update = useStore((s) => s.update)
+  const updateExpense = useStore((s) => s.updateExpense)
   const { locationOptions: allLocations, employeeOptions } = useLookups(["locationOptions", "employeeOptions"])
   const acc = useModuleAccess("depenses")
   const me = useCurrentUser()
@@ -60,7 +61,13 @@ function ExpenseFormDialogContent({ open, onOpenChange, expense }: { open: boole
 
   const onSubmit = form.handleSubmit(async (v) => {
     if (expense) {
-      if (!(await update("expenses", expense.id, v))) return
+      // Sa propre demande en attente : mise à jour simple. Sinon (dépense traitée ou d'un autre
+      // employé de la boutique) : fonction qui ajuste aussi la caisse et l'écriture
+      const ok =
+        expense.status === "en_attente" && expense.submittedBy === me?.id
+          ? await update("expenses", expense.id, v)
+          : await updateExpense(expense.id, { date: v.date, category: v.category, description: v.description, supplier: v.supplier, amount: v.amount, paymentMethod: v.paymentMethod, locationId: v.locationId, hasReceipt: v.hasReceipt })
+      if (!ok) return
       toast.success("Dépense mise à jour", { description: expense.number })
     } else {
       const number = nextNumber("DEP", useStore.getState().expenses, 4)
@@ -71,7 +78,7 @@ function ExpenseFormDialogContent({ open, onOpenChange, expense }: { open: boole
   })
 
   return (
-    <FormDialog open={open} onOpenChange={onOpenChange} title={expense ? `Modifier ${expense.number}` : "Nouvelle dépense"} description="Les dépenses sont soumises à approbation avant paiement." onSubmit={onSubmit} size="lg">
+    <FormDialog open={open} onOpenChange={onOpenChange} title={expense ? `Modifier ${expense.number}` : "Nouvelle dépense"} description={expense?.status === "payee" ? "Dépense payée : la caisse et l'écriture comptable sont ajustées." : "Les dépenses sont soumises à approbation avant paiement."} onSubmit={onSubmit} size="lg">
       <FormGrid>
         <TextField control={form.control} name="description" label="Objet" required className="sm:col-span-2" placeholder="Ex : Carburant camion livraison" />
         <SelectField control={form.control} name="category" label="Catégorie" required options={toOptions(expenseCategory)} />

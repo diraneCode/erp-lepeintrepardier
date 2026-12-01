@@ -1,16 +1,19 @@
 "use client"
 
 import * as React from "react"
-import { LuArrowDownLeft, LuArrowUpRight, LuCircleAlert, LuLandmark, LuPlus, LuReceipt, LuVault } from "react-icons/lu"
+import { toast } from "sonner"
+import { LuArrowDownLeft, LuArrowUpRight, LuCircleAlert, LuEye, LuLandmark, LuPencil, LuPlus, LuReceipt, LuTrash2, LuVault } from "react-icons/lu"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { ConfirmDialog } from "@/components/shared/confirm-dialog"
 import { DataTable, type Column } from "@/components/shared/data-table"
 import { DescriptionList, DetailSection, DetailSheet } from "@/components/shared/detail-sheet"
 import { FilterBar } from "@/components/shared/filter-bar"
 import { Page, PageHeader } from "@/components/shared/page"
+import { RowActions } from "@/components/shared/row-actions"
 import { StatCard, StatGrid } from "@/components/shared/stat-card"
 import { StatusBadge } from "@/components/shared/status-badge"
 import { CashFormDialog, type ManualCashKind } from "@/components/modules/finance/cash-form"
@@ -25,6 +28,9 @@ import type { CashMovement } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 type Row = CashMovement & { inAmount: number; outAmount: number; balance: number; order: string }
+
+/** Pièces corrigeables en caisse ; les autres se corrigent depuis leur vente ou leur facture */
+const EDITABLE: CashMovement["kind"][] = ["apport", "autre_entree", "versement_banque", "autre_sortie", "depense"]
 
 /** Ordre chronologique d'une opération (jour, heure de saisie, numéro). */
 const orderKey = (m: CashMovement) => `${m.date}|${m.createdAt ?? ""}|${m.number}`
@@ -43,6 +49,12 @@ export default function CashPage() {
 
   const [formKind, setFormKind] = useTransientState<ManualCashKind | null>(null)
   const [viewing, setViewing] = useTransientState<Row | null>(null)
+  const [correcting, setCorrecting] = useTransientState<Row | null>(null)
+  const [toDelete, setToDelete] = useTransientState<Row | null>(null)
+  const expenses = useStore((s) => s.expenses)
+  const deleteCashMovement = useStore((s) => s.deleteCashMovement)
+  const canCorrect = (r: CashMovement) => acc.write && EDITABLE.includes(r.kind) && (r.kind !== "depense" || !!r.expenseId)
+  const correctingExpense = correcting?.kind === "depense" ? expenses.find((e) => e.id === correcting.expenseId) : undefined
 
   // Brouillard complet de la caisse avec solde courant après chaque opération
   const ledger = React.useMemo<Row[]>(() => {
@@ -249,6 +261,15 @@ export default function CashPage() {
             columns={columns}
             getRowId={(r) => r.id}
             onRowClick={setViewing}
+            rowActions={(r) => (
+              <RowActions
+                actions={[
+                  { label: "Voir", icon: LuEye, onSelect: () => setViewing(r) },
+                  { label: "Corriger", icon: LuPencil, onSelect: () => setCorrecting(r), hidden: !canCorrect(r) },
+                  { label: "Supprimer", icon: LuTrash2, destructive: true, separatorBefore: true, onSelect: () => setToDelete(r), hidden: !canCorrect(r) },
+                ]}
+              />
+            )}
             defaultSort={{ id: "date" }}
             pageSize={25}
             emptyTitle="Aucune opération sur la période"
@@ -270,14 +291,40 @@ export default function CashPage() {
 
       {locationId && (
         <CashFormDialog
-          open={!!formKind}
-          onOpenChange={(o) => !o && setFormKind(null)}
+          open={!!formKind || !!correcting}
+          onOpenChange={(o) => {
+            if (o) return
+            setFormKind(null)
+            setCorrecting(null)
+          }}
           kind={formKind ?? "versement_banque"}
           locationId={locationId}
           locationName={locationName}
           balance={currentBalance}
+          movement={correcting && correcting.kind !== "depense" ? correcting : undefined}
+          expense={correctingExpense}
         />
       )}
+
+      <ConfirmDialog
+        open={!!toDelete}
+        onOpenChange={(o) => !o && setToDelete(null)}
+        title={`Supprimer ${toDelete?.number ?? ""} ?`}
+        description={
+          toDelete?.kind === "depense"
+            ? `La dépense ${toDelete.reference ?? ""} est supprimée avec sa sortie de caisse et son écriture. Le solde est recalculé.`
+            : "L'opération et son écriture comptable sont supprimées. Le solde est recalculé ; la suppression reste tracée dans le journal d'activité."
+        }
+        confirmLabel="Supprimer"
+        destructive
+        onConfirm={async () => {
+          if (!toDelete) return
+          if (!(await deleteCashMovement(toDelete.id))) return
+          toast.success("Opération supprimée", { description: `${toDelete.number} · ${formatMoney(toDelete.amount)}` })
+          setToDelete(null)
+          setViewing(null)
+        }}
+      />
 
       <DetailSheet
         open={!!viewing}
@@ -285,6 +332,19 @@ export default function CashPage() {
         title={viewing?.label}
         description={viewing ? `${viewing.number} · ${formatDate(viewing.date)}` : undefined}
         badge={viewing && <StatusBadge def={cashKind[viewing.kind]} />}
+        footer={
+          viewing &&
+          canCorrect(viewing) && (
+            <>
+              <Button variant="outline" onClick={() => setToDelete(viewing)}>
+                <LuTrash2 /> Supprimer
+              </Button>
+              <Button onClick={() => { const r = viewing; setViewing(null); setCorrecting(r) }}>
+                <LuPencil /> Corriger
+              </Button>
+            </>
+          )
+        }
       >
         {viewing && (
           <div className="flex flex-col">
@@ -315,9 +375,11 @@ export default function CashPage() {
                 />
               </DetailSection>
             )}
-            <p className="pt-4 text-xs text-muted-foreground">
-              Les opérations de caisse ne sont ni modifiables ni supprimables. Pour corriger une erreur, enregistrez l&apos;opération inverse.
-            </p>
+            {!EDITABLE.includes(viewing.kind) && (
+              <p className="pt-4 text-xs text-muted-foreground">
+                Cette opération vient d&apos;une vente ou d&apos;un règlement : corrigez ou annulez le document d&apos;origine, la caisse suivra.
+              </p>
+            )}
           </div>
         )}
       </DetailSheet>

@@ -11,7 +11,7 @@ import { queryClient } from "@/lib/query-client"
 import { getSupabase } from "@/lib/supabase/client"
 import { isSupabaseConfigured } from "@/lib/supabase/env"
 import { fromDb, toDb } from "@/lib/supabase/mapping"
-import type { AppNotification, Employee, Inventory, Followup, Invoice, Leave, Expense, Payment, Sale, StockMovement } from "@/lib/types"
+import type { AppNotification, CashMovement, Employee, Inventory, Followup, Invoice, Leave, Expense, Payment, Sale, StockMovement } from "@/lib/types"
 
 /* ---------- Types ---------- */
 
@@ -71,6 +71,14 @@ interface Actions {
   cancelInventory: (inventoryId: string) => Promise<boolean>
   /** Dépense payée en espèces depuis la caisse d'un site ; renvoie son numéro (null si échec) */
   recordCashExpense: (input: CashExpenseInput) => Promise<string | null>
+  /** Corrige une opération saisie en caisse (approvisionnement, versement, autre entrée / sortie) */
+  updateCashMovement: (id: string, patch: Partial<Pick<CashMovement, "kind" | "date" | "amount" | "label" | "note" | "bankName" | "bankAccount" | "depositMode" | "slipNumber" | "depositor">>) => Promise<boolean>
+  /** Supprime une opération de caisse (une dépense est supprimée avec sa pièce) */
+  deleteCashMovement: (id: string) => Promise<boolean>
+  /** Modifie une dépense, même payée : sortie de caisse et écriture suivent */
+  updateExpense: (id: string, patch: Partial<Pick<Expense, "date" | "category" | "description" | "supplier" | "amount" | "paymentMethod" | "locationId" | "hasReceipt">>) => Promise<boolean>
+  /** Supprime des dépenses avec leur sortie de caisse et leur écriture */
+  deleteExpenses: (ids: string[]) => Promise<boolean>
 }
 
 export interface CashExpenseInput {
@@ -647,6 +655,36 @@ const rawActions: Actions = {
     const { error } = await getSupabase().rpc("cancel_inventory", { p_id: inventoryId })
     refresh("inventories")
     return error ? fail(error) : true
+  },
+
+  updateCashMovement: async (id, patch) => {
+    const { error } = await getSupabase().rpc("update_cash_movement", { p_id: id, p: patch })
+    refresh("cashMovements", "journalEntries")
+    return error ? fail(error) : true
+  },
+
+  deleteCashMovement: async (id) => {
+    const { error } = await getSupabase().rpc("delete_cash_movement", { p_id: id })
+    refresh("cashMovements", "expenses", "journalEntries")
+    return error ? fail(error) : true
+  },
+
+  updateExpense: async (id, patch) => {
+    const { error } = await getSupabase().rpc("update_expense", { p_id: id, p: patch })
+    refresh("expenses", "cashMovements", "journalEntries")
+    return error ? fail(error) : true
+  },
+
+  deleteExpenses: async (ids) => {
+    for (const id of ids) {
+      const { error } = await getSupabase().rpc("delete_expense", { p_id: id })
+      if (error) {
+        refresh("expenses", "cashMovements", "journalEntries")
+        return fail(error)
+      }
+    }
+    refresh("expenses", "cashMovements", "journalEntries")
+    return true
   },
 
   recordCashExpense: async (input) => {

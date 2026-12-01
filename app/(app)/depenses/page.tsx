@@ -19,7 +19,7 @@ import { UrlActions } from "@/components/shared/url-actions"
 import { ExpenseFormDialog } from "@/components/modules/finance/expense-form"
 import { useFilters, type FilterConfig } from "@/hooks/use-filters"
 import { useLookups } from "@/hooks/use-lookups"
-import { useModuleAccess, useScopedData } from "@/hooks/use-access"
+import { useAccess, useModuleAccess, useScopedData } from "@/hooks/use-access"
 import { useTransientState } from "@/hooks/use-transient-state"
 import { pctChange } from "@/lib/calc"
 import { inRange, previousRange } from "@/lib/date-range"
@@ -33,7 +33,11 @@ export default function ExpensesPage() {
   const allExpenses = useStore((s) => s.expenses)
   const acc = useModuleAccess("depenses")
   const canApprove = acc.global && acc.write
-  const remove = useStore((s) => s.remove)
+  const { role, user } = useAccess()
+  // Caissière : toutes les dépenses de sa boutique, même payées ; administration : toutes
+  const canManage = (e: Expense) => acc.write && (role === "super_admin" || (role === "caissiere" && e.locationId === user?.locationId))
+  const canEdit = (e: Expense) => e.status !== "rejetee" && (canManage(e) || (e.status === "en_attente" && acc.write))
+  const deleteExpenses = useStore((s) => s.deleteExpenses)
   const setStatus = useStore((s) => s.setExpenseStatus)
   const { locationName, employeeName, locationOptions, employeeOptions } = useLookups(["locationName", "employeeName", "locationOptions", "employeeOptions"])
   const [formOpen, setFormOpen] = useTransientState(false)
@@ -157,7 +161,7 @@ export default function ExpensesPage() {
             data={data}
             columns={columns}
             getRowId={(e) => e.id}
-            onRowClick={(e) => e.status === "en_attente" && acc.write && openEdit(e)}
+            onRowClick={(e) => canEdit(e) && openEdit(e)}
             selectable={canApprove}
             defaultSort={{ id: "date", desc: true }}
             exportOptions={{
@@ -187,11 +191,11 @@ export default function ExpensesPage() {
             rowActions={(e) => (
               <RowActions
                 actions={[
-                  { label: "Modifier", icon: LuPencil, onSelect: () => openEdit(e), hidden: e.status !== "en_attente" || !acc.write },
+                  { label: "Modifier", icon: LuPencil, onSelect: () => openEdit(e), hidden: !canEdit(e) },
                   { label: "Approuver", icon: LuCircleCheck, onSelect: () => changeStatus([e.id], "approuvee"), hidden: e.status !== "en_attente" || !canApprove },
                   { label: "Rejeter", icon: LuCircleX, onSelect: () => changeStatus([e.id], "rejetee"), hidden: e.status !== "en_attente" || !canApprove },
                   { label: "Marquer payée", icon: LuBanknote, onSelect: () => changeStatus([e.id], "payee"), hidden: e.status !== "approuvee" || !canApprove },
-                  { label: e.status === "en_attente" && !canApprove ? "Retirer la demande" : "Supprimer", icon: LuTrash2, destructive: true, separatorBefore: true, onSelect: () => setToDelete([e.id]), hidden: e.status === "payee" || (!canApprove && e.status !== "en_attente") },
+                  { label: e.status === "en_attente" && !canApprove ? "Retirer la demande" : "Supprimer", icon: LuTrash2, destructive: true, separatorBefore: true, onSelect: () => setToDelete([e.id]), hidden: !canManage(e) && !(e.status === "en_attente" && acc.write) },
                 ]}
               />
             )}
@@ -203,11 +207,12 @@ export default function ExpensesPage() {
         open={!!toDelete}
         onOpenChange={(o) => !o && setToDelete(null)}
         title="Supprimer cette dépense ?"
+        description="Une dépense payée en espèces est retirée de la caisse et son écriture comptable est supprimée."
         confirmLabel="Supprimer"
         destructive
         onConfirm={async () => {
           if (toDelete) {
-            if (!(await remove("expenses", toDelete))) return
+            if (!(await deleteExpenses(toDelete))) return
           }
           toast.success("Dépense supprimée")
           setToDelete(null)
