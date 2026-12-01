@@ -24,7 +24,7 @@ import type { Inventory, InventoryLine } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 type LineState = "non_compte" | "conforme" | "ecart"
-type Row = InventoryLine & { name: string; sku: string; categoryId: string; unitCost: number; count: number | null; note: string; gap: number | null; gapValue: number; state: LineState }
+type Row = InventoryLine & { name: string; brand: string; categoryId: string; unitCost: number; count: number | null; note: string; gap: number | null; gapValue: number; state: LineState }
 
 const STATE_OPTIONS = [
   { value: "non_compte", label: "Non compté" },
@@ -68,7 +68,7 @@ export function InventorySheet({ inventory, canEdit, onBack }: { inventory: Inve
           return {
             ...l,
             name: p?.name ?? "Produit supprimé",
-            sku: p?.sku ?? "",
+            brand: p?.brand ?? "",
             categoryId: p?.categoryId ?? "",
             unitCost,
             count,
@@ -83,7 +83,7 @@ export function InventorySheet({ inventory, canEdit, onBack }: { inventory: Inve
 
   const config = React.useMemo<FilterConfig<Row>>(
     () => ({
-      search: { placeholder: "Produit, référence…", fields: (r) => [r.name, r.sku, r.note] },
+      search: { placeholder: "Produit, marque…", fields: (r) => [r.name, r.brand, r.note] },
       facets: [
         { id: "state", label: "État", options: STATE_OPTIONS, accessor: (r) => r.state },
         { id: "category", label: "Catégorie", options: categoryOptions, accessor: (r) => r.categoryId },
@@ -175,12 +175,11 @@ export function InventorySheet({ inventory, canEdit, onBack }: { inventory: Inve
       cell: (r) => (
         <div className="min-w-0">
           <div className="truncate font-medium">{r.name}</div>
-          <div className="text-xs text-muted-foreground">{r.sku}</div>
+          <div className="text-xs text-muted-foreground">{r.brand}</div>
         </div>
       ),
       className: "min-w-[220px] max-w-[300px]",
     },
-    { id: "sku", header: "Référence", accessor: (r) => r.sku, defaultHidden: true },
     { id: "category", header: "Catégorie", accessor: (r) => categoryName(r.categoryId), hideOnMobile: true },
     { id: "expected", header: "Théorique", accessor: (r) => r.expected, cell: (r) => <span className="tabular">{formatNumber(r.expected)}</span>, align: "right", exportType: "number" },
     {

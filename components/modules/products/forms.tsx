@@ -20,7 +20,6 @@ import { lazyDialog } from "@/components/shared/lazy-dialog"
 const productSchema = z
   .object({
     name: z.string().trim().min(3, "Désignation requise"),
-    sku: z.string().trim().min(3, "Référence requise").regex(/^[A-Z0-9-]+$/, "Majuscules, chiffres et tirets uniquement"),
     categoryId: z.string().min(1, "Catégorie requise"),
     brand: z.string().trim().min(2, "Marque requise"),
     unit: z.enum(["pot_1l", "pot_4l", "seau_20l", "sac_25kg", "piece", "rouleau", "kg", "litre", "m2"]),
@@ -52,7 +51,6 @@ type ProductValues = z.infer<typeof productSchema>
 
 const productDefaults = (p?: Product): ProductValues => ({
   name: p?.name ?? "",
-  sku: p?.sku ?? "",
   categoryId: p?.categoryId ?? "",
   brand: p?.brand ?? "Pardier",
   unit: p?.unit ?? "pot_4l",
@@ -84,10 +82,6 @@ function ProductFormDialogContent({ open, onOpenChange, product }: { open: boole
   const margin = Number.isFinite(pp) && Number.isFinite(sp) && sp > 0 ? sp - pp : null
 
   const onSubmit = form.handleSubmit(async (v) => {
-    if (useStore.getState().products.some((p) => p.sku === v.sku && p.id !== product?.id)) {
-      form.setError("sku", { message: "Cette référence existe déjà" })
-      return
-    }
     const { hasPromo, promoPrice, promoEndDate, expiryDate, barcode, specification, packaging, coverage, ...rest } = v
     const payload = {
       ...rest,
@@ -101,7 +95,11 @@ function ProductFormDialogContent({ open, onOpenChange, product }: { open: boole
     }
     if (product) {
       if (!(await update("products", product.id, payload))) return
-    } else if (!(await add("products", { ...payload, id: uid("p"), createdAt: toISODate(new Date()) }))) return
+    } else {
+      // Référence interne (unique en base, utilisée par les imports de stock) : générée, jamais affichée
+      const id = uid("p")
+      if (!(await add("products", { ...payload, id, sku: id.toUpperCase(), createdAt: toISODate(new Date()) }))) return
+    }
     toast.success(product ? "Produit mis à jour" : "Produit créé", { description: v.name })
     onOpenChange(false)
   })
@@ -112,7 +110,6 @@ function ProductFormDialogContent({ open, onOpenChange, product }: { open: boole
         <FormSection title="Identification">
           <FormGrid>
             <TextField control={form.control} name="name" label="Désignation" required className="sm:col-span-2" placeholder="Ex : Acrylique mate blanche 20 L" />
-            <TextField control={form.control} name="sku" label="Référence (SKU)" required placeholder="C1-001" />
             <TextField control={form.control} name="barcode" label="Code-barres" inputMode="numeric" description="Facultatif — EAN 8 à 14 chiffres" />
             <SelectField control={form.control} name="categoryId" label="Catégorie" required options={categoryOptions} />
             <TextField control={form.control} name="brand" label="Marque" required />

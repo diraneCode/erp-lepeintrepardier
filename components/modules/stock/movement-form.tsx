@@ -200,7 +200,7 @@ function MovementFormDialogContent({ open, onOpenChange, preset }: { open: boole
                     <div className="min-w-0 flex-1 sm:pt-1.5">
                       <div className="truncate text-sm font-medium">{product?.name ?? "Produit"}</div>
                       <div className="text-xs text-muted-foreground">
-                        {product?.sku}
+                        {product?.brand}
                         {available !== null && ` · disponible : ${formatNumber(available)}`}
                       </div>
                     </div>

@@ -76,7 +76,7 @@ function buildLookups(
     locationName: (id?: string) => (id ? locationById.get(id)?.name ?? "—" : "—"),
     clientOptions: clients.map((c) => ({ value: c.id, label: c.name, hint: c.code })),
     employeeOptions: employees.map((e) => ({ value: e.id, label: `${e.firstName} ${e.lastName}`, hint: e.position })),
-    productOptions: products.filter((p) => p.status === "actif").map((p) => ({ value: p.id, label: p.name, hint: p.sku })),
+    productOptions: products.filter((p) => p.status === "actif").map((p) => ({ value: p.id, label: p.name, hint: p.brand })),
     shopOptions: shops.map((s) => ({ value: s.id, label: s.name })),
     warehouseOptions: warehouses.map((w) => ({ value: w.id, label: w.name })),
     locationOptions: locations.map((l) => ({ value: l.id, label: l.name, hint: l.kind === "entrepot" ? "Entrepôt" : "Boutique" })),

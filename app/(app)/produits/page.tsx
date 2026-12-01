@@ -165,7 +165,7 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
 
   const config = React.useMemo<FilterConfig<Row>>(
     () => ({
-      search: { placeholder: "Désignation, SKU, code-barres…", fields: (p) => [p.name, p.sku, p.barcode, p.brand, p.supplier] },
+      search: { placeholder: "Désignation, marque, code-barres…", fields: (p) => [p.name, p.barcode, p.brand, p.supplier] },
       date: { label: "Date de création", accessor: (p) => p.createdAt },
       facets: [
         { id: "category", label: "Catégorie", options: categoryOptions, accessor: (p) => p.categoryId },
@@ -207,13 +207,12 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
           <span className="size-2.5 shrink-0 rounded-[3px]" style={{ background: categoryById.get(p.categoryId)?.color }} />
           <div className="min-w-0">
             <div className="truncate font-medium">{p.name}</div>
-            <div className="truncate text-xs text-muted-foreground">{p.sku} · {p.brand}</div>
+            <div className="truncate text-xs text-muted-foreground">{p.brand}</div>
           </div>
         </div>
       ),
       className: "min-w-[240px] max-w-[320px]",
     },
-    { id: "sku", header: "SKU", accessor: (p) => p.sku, defaultHidden: true },
     { id: "category", header: "Catégorie", accessor: (p) => categoryName(p.categoryId), hideOnMobile: true },
     { id: "unit", header: "Cond.", accessor: (p) => productUnit[p.unit], hideOnMobile: true, defaultHidden: true },
     { id: "purchasePrice", header: "Achat", accessor: (p) => p.purchasePrice, cell: (p) => formatMoney(p.purchasePrice), align: "right", exportType: "money", hideOnMobile: true },
@@ -277,7 +276,7 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
     <div className="flex flex-col gap-6">
       <UrlActions onNew={() => onEdit && onNew()} onQuery={filters.setSearch} />
       <StatGrid>
-        <StatCard index={0} label="Références" value={formatNumber(data.length)} icon={LuPackage} hint={`${data.filter((p) => p.status === "actif").length} actives · ${k.promos} en promotion`} />
+        <StatCard index={0} label="Produits" value={formatNumber(data.length)} icon={LuPackage} hint={`${data.filter((p) => p.status === "actif").length} actifs · ${k.promos} en promotion`} />
         <StatCard index={1} label="Valeur du stock (achat)" value={formatMoney(k.value, { compact: true })} icon={LuBoxes} tone="blue" hint={`marge moyenne ${formatPercent(k.margin)}`} />
         <StatCard index={2} label="Péremption" value={formatNumber(k.expired + k.expiring)} icon={LuCalendarX} tone="red" hint={`${k.expired} périmé(s) · ${k.expiring} à moins de 90 j`} />
         <StatCard index={3} label="Alertes stock" value={formatNumber(k.low + k.out)} icon={k.out ? LuPackageX : LuCircleAlert} tone="orange" hint={`${k.out} rupture(s), ${k.low} stock(s) bas`} />
@@ -292,7 +291,7 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
             onRowClick={setViewing}
             selectable={!!onEdit || !!onStock}
             defaultSort={{ id: "name" }}
-            exportOptions={{ filename: "catalogue-produits", title: "Catalogue produits", subtitle: filters.describe(), summary: [{ label: "Références", value: formatNumber(data.length) }, { label: "Valeur du stock", value: formatMoney(k.value) }, { label: "Marge moyenne", value: formatPercent(k.margin) }] }}
+            exportOptions={{ filename: "catalogue-produits", title: "Catalogue produits", subtitle: filters.describe(), summary: [{ label: "Produits", value: formatNumber(data.length) }, { label: "Valeur du stock", value: formatMoney(k.value) }, { label: "Marge moyenne", value: formatPercent(k.margin) }] }}
             bulkActions={(sel, clear) => (
               <>
                 {onStock && (
@@ -335,7 +334,7 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
         open={!!viewing}
         onOpenChange={(o) => !o && setViewing(null)}
         title={viewing?.name}
-        description={viewing ? `${viewing.sku} · ${categoryName(viewing.categoryId)}` : undefined}
+        description={viewing ? `${viewing.brand} · ${categoryName(viewing.categoryId)}` : undefined}
         badge={viewing && <StatusBadge def={stockStateDef[viewing.stockState]} />}
         footer={viewing && onEdit && <Button onClick={() => { const p = viewing; setViewing(null); onEdit(p) }}><LuPencil /> Modifier</Button>}
       >
@@ -462,7 +461,7 @@ function CategoriesTab({ onEdit }: { onEdit?: (c: Category) => void }) {
             </CardHeader>
             <CardContent className="grid grid-cols-2 gap-3 text-sm">
               <div className="rounded-lg bg-muted/60 p-3">
-                <div className="text-xs text-muted-foreground">Références</div>
+                <div className="text-xs text-muted-foreground">Produits</div>
                 <div className="mt-1 font-semibold tabular">{formatNumber(s.count)}</div>
               </div>
               <div className="rounded-lg bg-muted/60 p-3">

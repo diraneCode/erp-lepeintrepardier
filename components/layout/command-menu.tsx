@@ -101,9 +101,9 @@ export function CommandMenu({ open, onOpenChange }: { open: boolean; onOpenChang
         </CommandGroup>
         {can("produits") && <CommandGroup heading="Produits">
           {products.map((p) => (
-            <CommandItem key={p.id} value={`produit ${p.name} ${p.sku}`} onSelect={() => go(`/produits?q=${encodeURIComponent(p.sku)}`)}>
+            <CommandItem key={p.id} value={`produit ${p.name} ${p.brand}`} onSelect={() => go(`/produits?q=${encodeURIComponent(p.name)}`)}>
               {p.name}
-              <CommandShortcut>{p.sku}</CommandShortcut>
+              <CommandShortcut>{p.brand}</CommandShortcut>
             </CommandItem>
           ))}
         </CommandGroup>}

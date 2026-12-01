@@ -43,7 +43,7 @@ const levelDef = {
   ok: { label: "Normal", tone: "success" as const },
   surstock: { label: "Surstock", tone: "info" as const },
 }
-type LevelRow = StockLevel & { productName: string; sku: string; categoryId: string; kind: "entrepot" | "boutique"; min: number; value: number; state: LevelState }
+type LevelRow = StockLevel & { productName: string; brand: string; categoryId: string; kind: "entrepot" | "boutique"; min: number; value: number; state: LevelState }
 
 export default function StockPage() {
   const acc = useModuleAccess("stock")
@@ -99,7 +99,7 @@ function LevelsTab({ onMovement, global }: { onMovement?: (p: MovementPreset) =>
           if (!p || !loc) return null
           const min = alertThreshold(l, p)
           const state: LevelState = l.quantity === 0 ? "rupture" : l.quantity <= min ? "bas" : l.quantity > min * (loc.kind === "entrepot" ? 8 : 4) ? "surstock" : "ok"
-          return { ...l, productName: p.name, sku: p.sku, categoryId: p.categoryId, kind: loc.kind, min, value: l.quantity * p.purchasePrice, state }
+          return { ...l, productName: p.name, brand: p.brand, categoryId: p.categoryId, kind: loc.kind, min, value: l.quantity * p.purchasePrice, state }
         })
         .filter((r): r is LevelRow => r !== null),
     [levels, productById, locationById]
@@ -107,7 +107,7 @@ function LevelsTab({ onMovement, global }: { onMovement?: (p: MovementPreset) =>
 
   const config = React.useMemo<FilterConfig<LevelRow>>(
     () => ({
-      search: { placeholder: "Produit, SKU…", fields: (r) => [r.productName, r.sku] },
+      search: { placeholder: "Produit, marque…", fields: (r) => [r.productName, r.brand] },
       facets: [
         ...(global
           ? [
@@ -142,7 +142,7 @@ function LevelsTab({ onMovement, global }: { onMovement?: (p: MovementPreset) =>
   const alerts = React.useMemo(() => data.filter((r) => r.state === "rupture" || r.state === "bas").sort((a, b) => a.quantity / (a.min || 1) - b.quantity / (b.min || 1)).slice(0, 8), [data])
 
   const columns: Column<LevelRow>[] = [
-    { id: "product", header: "Produit", accessor: (r) => r.productName, cell: (r) => <div className="min-w-0"><div className="truncate font-medium">{r.productName}</div><div className="text-xs text-muted-foreground">{r.sku}</div></div>, className: "min-w-[220px] max-w-[300px]" },
+    { id: "product", header: "Produit", accessor: (r) => r.productName, cell: (r) => <div className="min-w-0"><div className="truncate font-medium">{r.productName}</div><div className="text-xs text-muted-foreground">{r.brand}</div></div>, className: "min-w-[220px] max-w-[300px]" },
     { id: "location", header: "Site", accessor: (r) => locationName(r.locationId), cell: (r) => <div><div>{locationName(r.locationId)}</div><div className="text-xs text-muted-foreground">{r.kind === "entrepot" ? "Entrepôt" : "Boutique"}</div></div> },
     {
       id: "quantity",
