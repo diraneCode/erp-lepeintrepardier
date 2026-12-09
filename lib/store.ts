@@ -181,7 +181,7 @@ const ORDER: Partial<Record<CollectionKey, string>> = {
 
 /** Tables modifiées en cascade par les déclencheurs SQL. */
 const DEPENDENTS: Partial<Record<CollectionKey, CollectionKey[]>> = {
-  invoices: ["journalEntries"],
+  invoices: ["journalEntries", "stockMovements", "stockLevels"],
   payments: ["invoices", "journalEntries", "cashMovements"],
   stockMovements: ["stockLevels"],
   expenses: ["journalEntries", "cashMovements"],
@@ -509,7 +509,7 @@ const rawActions: Actions = {
   createSale: async (sale, opts) => {
     setCached("sales", (rows) => [sale, ...rows])
     const { error } = await getSupabase().rpc("create_sale", { p_sale: row(sale), p_create_invoice: !!opts?.createInvoice })
-    refresh("sales", "invoices", "payments", "stockMovements", "clients")
+    refresh("sales", "invoices", "payments", "stockLevels", "stockMovements", "clients")
     return error ? fail(error) : true
   },
 
@@ -523,7 +523,7 @@ const rawActions: Actions = {
 
   cancelSale: async (id) => {
     const { error } = await getSupabase().rpc("cancel_sale", { p_id: id })
-    refresh("sales", "invoices", "stockMovements")
+    refresh("sales", "invoices", "stockLevels", "stockMovements")
     return error ? fail(error) : true
   },
 
@@ -560,7 +560,7 @@ const rawActions: Actions = {
 
   convertQuoteToInvoice: async (quoteId) => {
     const { data, error } = await getSupabase().rpc("convert_quote_to_invoice", { p_quote_id: quoteId })
-    refresh("quotes", "invoices")
+    refresh("quotes", "invoices", "stockLevels", "stockMovements")
     if (error) {
       fail(error)
       return null

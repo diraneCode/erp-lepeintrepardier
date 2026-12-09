@@ -1,14 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { useForm } from "react-hook-form"
+import { useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { toast } from "sonner"
 import { addDays, format } from "date-fns"
 
 import { ComboboxField, DateField, SelectField, TextareaField } from "@/components/forms/fields"
-import { LineItemsEditor, emptyLine, lineItemsSchema } from "@/components/forms/line-items-editor"
+import { LineItemsEditor, emptyLine, lineItemsSchema, productQuantities, stockShortage } from "@/components/forms/line-items-editor"
 import { FormDialog, FormGrid, FormSection } from "@/components/shared/form-dialog"
 import { useLookups } from "@/hooks/use-lookups"
 import { useCurrentUser, useModuleAccess, useScopedClientOptions } from "@/hooks/use-access"
@@ -42,7 +42,7 @@ const defaults = (inv?: Invoice): FormValues => ({
 function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boolean; onOpenChange: (o: boolean) => void; invoice?: Invoice }) {
   const createInvoice = useStore((s) => s.createInvoice)
   const updateInvoice = useStore((s) => s.updateInvoice)
-  const { shopOptions: allShops } = useLookups(["shopOptions"])
+  const { productById, shopOptions: allShops } = useLookups(["productById", "shopOptions"])
   const clientOptions = useScopedClientOptions()
   const acc = useModuleAccess("facturation")
   const me = useCurrentUser()
@@ -52,11 +52,28 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
   const issued = !!invoice && invoice.status !== "brouillon"
   const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: defaults(invoice) })
 
+  const boutiqueId = useWatch({ control: form.control, name: "boutiqueId" })
+  // Stock suivi par la facture : facture d'une vente (stock porté par la vente) et anciennes factures émises exclues
+  const tracksStock = !invoice || (!invoice.saleId && (invoice.status === "brouillon" || !!invoice.stockMoved))
+  // Modification : les quantités déjà sorties par cette facture restent disponibles pour elle
+  const stockCredit = React.useMemo(
+    () => (invoice?.stockMoved && invoice.boutiqueId === boutiqueId ? productQuantities(invoice.items) : undefined),
+    [invoice, boutiqueId],
+  )
+
   React.useEffect(() => {
     if (open) form.reset({ ...defaults(invoice), boutiqueId: invoice?.boutiqueId ?? (!acc.global && myShop ? myShop.value : "") })
   }, [open, invoice, form, acc.global, myShop])
 
   const onSubmit = form.handleSubmit(async (values) => {
+    // Une facture émise sort ses produits du stock de la boutique (la base le refuse aussi au-delà du disponible)
+    if (tracksStock && values.status === "emise") {
+      const short = stockShortage(values.items, values.boutiqueId, useStore.getState().stockLevels, stockCredit, (id) => productById.get(id)?.name ?? "Produit")
+      if (short) {
+        toast.error("Stock insuffisant", { description: short })
+        return
+      }
+    }
     if (invoice) {
       if (!(await updateInvoice(invoice.id, { ...values, notes: values.notes ?? "" }))) return
       toast.success("Facture mise à jour", { description: invoice.number })
@@ -78,7 +95,7 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
           ? "Facture issue d'une vente : les produits et quantités ne se corrigent qu'en annulant la vente."
           : issued
             ? "L'écriture de vente sera recalculée. Le total ne peut pas descendre sous le montant déjà encaissé."
-            : "Une écriture de vente est générée automatiquement à l'émission."
+            : "À l'émission, les produits sortent du stock de la boutique et l'écriture de vente est générée."
       }
       onSubmit={onSubmit}
       size="xl"
@@ -95,7 +112,13 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
           </FormGrid>
         </FormSection>
         <FormSection title="Lignes">
-          <LineItemsEditor control={form.control} setValue={form.setValue} error={form.formState.errors.items?.root?.message ?? form.formState.errors.items?.message} />
+          <LineItemsEditor
+            control={form.control}
+            setValue={form.setValue}
+            locationId={tracksStock && boutiqueId ? boutiqueId : undefined}
+            stockCredit={stockCredit}
+            error={form.formState.errors.items?.root?.message ?? form.formState.errors.items?.message}
+          />
         </FormSection>
         <TextareaField control={form.control} name="notes" label="Mentions / notes" rows={2} />
       </div>

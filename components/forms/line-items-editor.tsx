@@ -15,7 +15,7 @@ import { effectivePrice, expiryState, hasActivePromo } from "@/lib/products"
 import { useStore } from "@/lib/store"
 import { documentTotals, lineSubtotal } from "@/lib/calc"
 import { formatMoney } from "@/lib/format"
-import type { LineItem } from "@/lib/types"
+import type { LineItem, StockLevel } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export const lineItemSchema = z
@@ -49,6 +49,31 @@ export const emptyCustomLine: LineItem = { ...emptyLine, custom: true }
 
 type ItemsForm = { items: LineItem[] }
 
+/** Quantités de produits du catalogue, regroupées par produit (un produit peut figurer sur plusieurs lignes) */
+export function productQuantities(items: LineItem[]): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const i of items) if (i.productId && Number.isFinite(i.quantity)) out[i.productId] = (out[i.productId] ?? 0) + i.quantity
+  return out
+}
+
+/**
+ * Produits demandés au-delà du stock du site (crédit : quantités déjà prélevées par le document modifié).
+ * Message prêt à afficher, ou null si le stock suffit.
+ */
+export function stockShortage(
+  items: LineItem[],
+  locationId: string,
+  stockLevels: StockLevel[],
+  credit: Record<string, number> | undefined,
+  nameOf: (productId: string) => string,
+): string | null {
+  const short = Object.entries(productQuantities(items)).flatMap(([productId, requested]) => {
+    const available = (stockLevels.find((l) => l.productId === productId && l.locationId === locationId)?.quantity ?? 0) + (credit?.[productId] ?? 0)
+    return requested > available ? [`${nameOf(productId)} : ${available} disponible(s), ${requested} demandé(s)`] : []
+  })
+  return short.length ? short.join(" · ") : null
+}
+
 export function LineItemsEditor<T extends FieldValues>({
   control,
   setValue: setFormValue,
@@ -75,6 +100,8 @@ export function LineItemsEditor<T extends FieldValues>({
   const stockOf = (productId: string) =>
     locationId ? (stockLevels.find((l) => l.productId === productId && l.locationId === locationId)?.quantity ?? 0) + (stockCredit?.[productId] ?? 0) : undefined
 
+  const requested = productQuantities(items)
+
   const num = (v: string) => (v === "" ? Number.NaN : Number(v))
 
   return (
@@ -90,7 +117,8 @@ export function LineItemsEditor<T extends FieldValues>({
       {fields.map((f, index) => {
         const item = items[index] ?? emptyLine
         const stock = item.productId ? stockOf(item.productId) : undefined
-        const overStock = stock !== undefined && Number.isFinite(item.quantity) && item.quantity > stock
+        // Quantité totale du produit sur toutes les lignes
+        const overStock = stock !== undefined && (requested[item.productId] ?? 0) > stock
         return (
           <div
             key={f.id}
@@ -144,6 +172,7 @@ export function LineItemsEditor<T extends FieldValues>({
                 <span className={cn("flex items-center gap-1 text-xs", overStock ? "text-destructive" : "text-muted-foreground")}>
                   {overStock && <LuTriangleAlert className="size-3" />}
                   Stock disponible : {stock}
+                  {overStock && " — quantité insuffisante"}
                 </span>
               )}
             </div>

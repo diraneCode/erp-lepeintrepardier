@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import { format } from "date-fns"
 
 import { ComboboxField, DateField, SelectField, SwitchField, TextareaField } from "@/components/forms/fields"
-import { LineItemsEditor, emptyLine, lineItemsSchema } from "@/components/forms/line-items-editor"
+import { LineItemsEditor, emptyLine, lineItemsSchema, stockShortage } from "@/components/forms/line-items-editor"
 import { FormDialog, FormGrid, FormSection } from "@/components/shared/form-dialog"
 import { useLookups } from "@/hooks/use-lookups"
 import { useCurrentUser, useModuleAccess } from "@/hooks/use-access"
@@ -54,7 +54,7 @@ const defaults = (sale?: Sale): FormValues => ({
 function SaleFormDialogContent({ open, onOpenChange, sale }: { open: boolean; onOpenChange: (o: boolean) => void; sale?: Sale }) {
   const createSale = useStore((s) => s.createSale)
   const updateSale = useStore((s) => s.updateSale)
-  const { clientOptions, employeeOptions, employeeById, shopOptions: allShops } = useLookups(["clientOptions", "employeeOptions", "employeeById", "shopOptions"])
+  const { clientOptions, employeeOptions, employeeById, productById, shopOptions: allShops } = useLookups(["clientOptions", "employeeOptions", "employeeById", "productById", "shopOptions"])
   const acc = useModuleAccess("ventes")
   const me = useCurrentUser()
   const myShop = allShops.find((s) => s.value === me?.locationId)
@@ -80,6 +80,15 @@ function SaleFormDialogContent({ open, onOpenChange, sale }: { open: boolean; on
 
   const onSubmit = form.handleSubmit(async (values) => {
     const { createInvoice, clientId: cid, ...rest } = values
+    // Une vente validée sort du stock : on ne vend pas au-delà du disponible (la base le refuse aussi)
+    if (values.status !== "brouillon") {
+      const credit = sale && sale.status !== "brouillon" && sale.boutiqueId === values.boutiqueId ? stockCredit : undefined
+      const short = stockShortage(values.items, values.boutiqueId, useStore.getState().stockLevels, credit, (id) => productById.get(id)?.name ?? "Produit")
+      if (short) {
+        toast.error("Stock insuffisant", { description: short })
+        return
+      }
+    }
     if (sale) {
       if (!(await updateSale(sale.id, { ...rest, clientId: cid === COUNTER ? null : cid }))) return
       toast.success("Vente modifiée", { description: `${sale.number} — stock et encaissement ajustés` })

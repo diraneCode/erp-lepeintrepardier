@@ -205,6 +205,8 @@ export interface Invoice {
   saleId?: ID
   quoteId?: ID
   notes?: string
+  /** Facture hors vente dont les produits sont sortis du stock (renseigné par la base) */
+  stockMoved?: boolean
 }
 
 export interface Payment {

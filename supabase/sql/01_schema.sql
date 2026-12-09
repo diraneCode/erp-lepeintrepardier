@@ -242,6 +242,9 @@ create table if not exists public.invoices (
 create index if not exists invoices_client_idx on public.invoices (client_id);
 create index if not exists invoices_boutique_idx on public.invoices (boutique_id, date);
 create index if not exists invoices_sale_idx on public.invoices (sale_id);
+-- Mise à niveau : une facture hors vente sort ses produits du stock à l'émission.
+-- Vrai quand le stock de la facture a été sorti (les factures antérieures restent à faux : rien à rendre).
+alter table public.invoices add column if not exists stock_moved boolean not null default false;
 
 create table if not exists public.payments (
   id text primary key default gen_random_uuid()::text,
