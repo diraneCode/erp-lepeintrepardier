@@ -205,8 +205,16 @@ language sql stable set search_path = '' as $$
   group by 1
 $$;
 
+-- Date d'un document + heure de saisie : les mouvements de stock suivent la date choisie
+create or replace function app.at_date(p_date date) returns timestamp
+language sql stable set search_path = '' as $$
+  select coalesce(p_date, (now() at time zone 'Africa/Douala')::date) + (now() at time zone 'Africa/Douala')::time
+$$;
+
+-- Ancienne signature (sans date)
+drop function if exists app.move_invoice_stock(text, jsonb, text, jsonb, text, text);
 create or replace function app.move_invoice_stock(
-  p_number text, p_old_items jsonb, p_old_location text, p_new_items jsonb, p_new_location text, p_reason text)
+  p_number text, p_old_items jsonb, p_old_location text, p_new_items jsonb, p_new_location text, p_reason text, p_date date default null)
 returns void language plpgsql security definer set search_path = '' as $$
 declare r record;
 begin
@@ -220,12 +228,12 @@ begin
   loop
     if p_old_location is distinct from p_new_location then
       if r.old_qty > 0 then
-        insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference)
-        values (r.product_id, 'entree', r.old_qty, p_old_location, p_reason, p_number);
+        insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, date)
+        values (r.product_id, 'entree', r.old_qty, p_old_location, p_reason, p_number, app.at_date(p_date));
       end if;
     elsif r.old_qty > r.new_qty then
-      insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference)
-      values (r.product_id, 'entree', r.old_qty - r.new_qty, p_old_location, p_reason, p_number);
+      insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, date)
+      values (r.product_id, 'entree', r.old_qty - r.new_qty, p_old_location, p_reason, p_number, app.at_date(p_date));
     end if;
   end loop;
   for r in
@@ -237,12 +245,12 @@ begin
   loop
     if p_old_location is distinct from p_new_location then
       if r.new_qty > 0 then
-        insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference)
-        values (r.product_id, 'sortie', r.new_qty, p_new_location, p_reason, p_number);
+        insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, date)
+        values (r.product_id, 'sortie', r.new_qty, p_new_location, p_reason, p_number, app.at_date(p_date));
       end if;
     elsif r.new_qty > r.old_qty then
-      insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference)
-      values (r.product_id, 'sortie', r.new_qty - r.old_qty, p_new_location, p_reason, p_number);
+      insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, date)
+      values (r.product_id, 'sortie', r.new_qty - r.old_qty, p_new_location, p_reason, p_number, app.at_date(p_date));
     end if;
   end loop;
 end;
@@ -274,7 +282,9 @@ begin
     new.boutique_id,
     case when tg_op = 'UPDATE' and new.status = 'annulee' then 'Annulation de facture'
          when tg_op = 'UPDATE' and old.stock_moved then 'Modification de facture'
-         else 'Vente sur facture' end);
+         else 'Vente sur facture' end,
+    -- Première sortie : date de la facture ; corrections et annulations : date du jour
+    case when not (tg_op = 'UPDATE' and (old.stock_moved or new.status = 'annulee')) then new.date end);
   new.stock_moved := v_moves;
   return new;
 end;
@@ -408,10 +418,10 @@ begin
   if new.status = 'payee' and (tg_op = 'INSERT' or old.status <> 'payee') then
     -- Payée en espèces : la somme sort de la caisse du site de la dépense
     if new.payment_method = 'especes' then
-      insert into public.cash_movements (number, location_id, direction, kind, amount, label, reference, client_name, expense_id)
-      values ('', new.location_id, 'sortie', 'depense', new.amount, new.description, new.number, new.supplier, new.id);
+      insert into public.cash_movements (number, date, location_id, direction, kind, amount, label, reference, client_name, expense_id)
+      values ('', new.date, new.location_id, 'sortie', 'depense', new.amount, new.description, new.number, new.supplier, new.id);
     end if;
-    perform app.add_journal(current_date,
+    perform app.add_journal(new.date,
       case when new.category = 'achats' then 'AC' when new.payment_method = 'especes' then 'CA' else 'BQ' end,
       new.description || ' — ' || new.supplier, new.number, jsonb_build_array(
         jsonb_build_object('account', app.expense_account(new.category), 'label', new.description, 'debit', new.amount, 'credit', 0),
@@ -580,8 +590,8 @@ begin
   if v_sale.status <> 'brouillon' then
     for v_item in select * from jsonb_array_elements(v_sale.items) loop
       if coalesce(v_item ->> 'productId', '') <> '' then
-        insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, user_id)
-        values (v_item ->> 'productId', 'sortie', (v_item ->> 'quantity')::integer, v_sale.boutique_id, 'Vente comptoir', v_sale.number, v_me);
+        insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, user_id, date)
+        values (v_item ->> 'productId', 'sortie', (v_item ->> 'quantity')::integer, v_sale.boutique_id, 'Vente comptoir', v_sale.number, v_me, app.at_date(v_sale.date));
       end if;
     end loop;
   end if;
@@ -1441,9 +1451,9 @@ begin
     select coalesce((select sl.quantity from public.stock_levels sl where sl.product_id = v_line.product_id and sl.location_id = v_inv.location_id), 0)
       into v_current;
     if v_line.counted <> v_current then
-      insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, user_id)
+      insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, user_id, date)
       values (v_line.product_id, 'ajustement', v_line.counted - v_current, v_inv.location_id,
-              'Inventaire ' || v_inv.number || ' — ' || v_inv.label, v_inv.number, app.my_employee_id());
+              'Inventaire ' || v_inv.number || ' — ' || v_inv.label, v_inv.number, app.my_employee_id(), app.at_date(v_inv.date));
       v_n := v_n + 1;
     end if;
   end loop;

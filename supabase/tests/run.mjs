@@ -402,6 +402,53 @@ await as("admin", async () => {
   const [je] = await q(`select lines from public.journal_entries where journal = 'VE' and reference = $1`, [i.number])
   check("proforma remisée → facture au total après remise", je?.lines[0].debit === 90000, JSON.stringify(je))
 })
+// ------------------------------------------------------------------ Date choisie reprise partout
+{
+  const D = "2026-03-10"
+  const n = {}
+  const sale = (id) => JSON.stringify({ id, number: "", date: D, boutique_id: "s1", seller_id: "e1", client_id: null, channel: "boutique", payment_method: "especes", status: "livree", items: JSON.parse(line(38500, "p1")) })
+  const dates = async () => ({
+    caisse: (await q(`select date::text d from public.cash_movements where reference = $1`, [n.exp])).map((r) => r.d),
+    compta: (await q(`select date::text d from public.journal_entries where reference = $1`, [n.exp])).map((r) => r.d),
+    vente: (await q(`select date::date::text d from public.stock_movements where reference = $1`, [n.sale])).map((r) => r.d),
+    facture: (await q(`select date::date::text d from public.stock_movements where reference = $1 and reason = 'Vente sur facture'`, [n.inv])).map((r) => r.d),
+    inventaire: (await q(`select date::date::text d from public.stock_movements where reference = $1`, [n.stk])).map((r) => r.d),
+  })
+  const allAt = (o) => Object.values(o).every((v) => v.length === 1 && v[0] === D)
+  await as("admin", async () => {
+    await q(`insert into public.stock_movements (product_id, type, quantity, to_location_id, reason) values ('p1', 'entree', 20, 's1', 'Test dates')`)
+    n.sale = (await q(`select public.create_sale($1::jsonb) as s`, [sale("vdate")]))[0].s.number
+    n.exp = (await q(`select public.cash_expense($1::jsonb) as n`, [JSON.stringify({ locationId: "s1", date: D, amount: 1000, category: "transport", description: "Course", supplier: "Moto" })]))[0].n
+    n.inv = (await q(`insert into public.invoices (number, client_id, boutique_id, date, due_date, items, status, amount_paid) values ('', 'cl1', 's1', $1, $1, $2::jsonb, 'emise', 0) returning number`, [D, line(38500, "p1")]))[0].number
+    const [{ id }] = await q(`select public.create_inventory($1::jsonb) as id`, [JSON.stringify({ locationId: "s1", date: D, label: "Dates", scope: "selection", productIds: ["p1"] })])
+    await q(`select public.save_inventory_counts($1, $2::jsonb)`, [id, JSON.stringify([{ productId: "p1", counted: 3 }])])
+    await q(`select public.validate_inventory($1)`, [id])
+    n.stk = (await q(`select number from public.inventories where id = $1`, [id]))[0].number
+  })
+  let got = await dates()
+  check("dates : caisse, écritures et stock à la date du document", allAt(got), JSON.stringify(got))
+
+  // Reprise des anciennes lignes par le script 10 (exécuté deux fois)
+  await q(`update public.cash_movements set date = '2026-03-17' where reference = $1`, [n.exp])
+  await q(`update public.journal_entries set date = '2026-03-17' where reference = $1`, [n.exp])
+  await q(`update public.stock_movements set date = '2026-03-17 14:30' where reference in ($1, $2, $3)`, [n.sale, n.inv, n.stk])
+  const levels = async () => JSON.stringify(await q(`select product_id, location_id, quantity from public.stock_levels order by 1, 2`))
+  const before = await levels()
+  const script = readFileSync(new URL("10_dates_documents.sql", SQL), "utf8")
+  await db.exec(script)
+  await db.exec(script)
+  got = await dates()
+  check("script 10 : anciennes lignes corrigées", allAt(got), JSON.stringify(got))
+  const [h] = await q(`select to_char(date, 'HH24:MI') h from public.stock_movements where reference = $1`, [n.sale])
+  check("script 10 : heure de saisie conservée, niveaux de stock inchangés", h.h === "14:30" && (await levels()) === before, h.h)
+  const [old] = await q(`select count(*)::int n from app.dates_corrigees where ancienne_date::date = '2026-03-17'`)
+  check("script 10 : anciennes dates conservées", old.n === 5, String(old.n))
+  await as("admin", async () => {
+    await q(`select public.cancel_sale('vdate')`)
+    const [c] = await q(`select date::date = (now() at time zone 'Africa/Douala')::date as ok from public.stock_movements where reference = $1 and type = 'entree'`, [n.sale])
+    check("dates : une annulation garde la date du jour", c.ok)
+  })
+}
 await as("susp", async () => {
   check("compte suspendu : plus aucun accès", (await q(`select id from public.products`)).length === 0 && (await q(`select id from public.clients`)).length === 0)
 })

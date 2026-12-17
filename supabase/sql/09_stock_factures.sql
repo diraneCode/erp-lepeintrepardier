@@ -20,8 +20,16 @@ language sql stable set search_path = '' as $$
   group by 1
 $$;
 
+-- Date d'un document + heure de saisie : les mouvements de stock suivent la date choisie
+create or replace function app.at_date(p_date date) returns timestamp
+language sql stable set search_path = '' as $$
+  select coalesce(p_date, (now() at time zone 'Africa/Douala')::date) + (now() at time zone 'Africa/Douala')::time
+$$;
+
+-- Ancienne signature (sans date)
+drop function if exists app.move_invoice_stock(text, jsonb, text, jsonb, text, text);
 create or replace function app.move_invoice_stock(
-  p_number text, p_old_items jsonb, p_old_location text, p_new_items jsonb, p_new_location text, p_reason text)
+  p_number text, p_old_items jsonb, p_old_location text, p_new_items jsonb, p_new_location text, p_reason text, p_date date default null)
 returns void language plpgsql security definer set search_path = '' as $$
 declare r record;
 begin
@@ -35,12 +43,12 @@ begin
   loop
     if p_old_location is distinct from p_new_location then
       if r.old_qty > 0 then
-        insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference)
-        values (r.product_id, 'entree', r.old_qty, p_old_location, p_reason, p_number);
+        insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, date)
+        values (r.product_id, 'entree', r.old_qty, p_old_location, p_reason, p_number, app.at_date(p_date));
       end if;
     elsif r.old_qty > r.new_qty then
-      insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference)
-      values (r.product_id, 'entree', r.old_qty - r.new_qty, p_old_location, p_reason, p_number);
+      insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, date)
+      values (r.product_id, 'entree', r.old_qty - r.new_qty, p_old_location, p_reason, p_number, app.at_date(p_date));
     end if;
   end loop;
   for r in
@@ -52,12 +60,12 @@ begin
   loop
     if p_old_location is distinct from p_new_location then
       if r.new_qty > 0 then
-        insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference)
-        values (r.product_id, 'sortie', r.new_qty, p_new_location, p_reason, p_number);
+        insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, date)
+        values (r.product_id, 'sortie', r.new_qty, p_new_location, p_reason, p_number, app.at_date(p_date));
       end if;
     elsif r.new_qty > r.old_qty then
-      insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference)
-      values (r.product_id, 'sortie', r.new_qty - r.old_qty, p_new_location, p_reason, p_number);
+      insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, date)
+      values (r.product_id, 'sortie', r.new_qty - r.old_qty, p_new_location, p_reason, p_number, app.at_date(p_date));
     end if;
   end loop;
 end;
@@ -89,7 +97,9 @@ begin
     new.boutique_id,
     case when tg_op = 'UPDATE' and new.status = 'annulee' then 'Annulation de facture'
          when tg_op = 'UPDATE' and old.stock_moved then 'Modification de facture'
-         else 'Vente sur facture' end);
+         else 'Vente sur facture' end,
+    -- Première sortie : date de la facture ; corrections et annulations : date du jour
+    case when not (tg_op = 'UPDATE' and (old.stock_moved or new.status = 'annulee')) then new.date end);
   new.stock_moved := v_moves;
   return new;
 end;
@@ -113,5 +123,5 @@ drop trigger if exists invoice_deleted_stock on public.invoices;
 create trigger invoice_deleted_stock after delete on public.invoices
   for each row execute function app.on_invoice_deleted_stock();
 
-revoke all on function app.invoice_stock_lines(jsonb), app.move_invoice_stock(text, jsonb, text, jsonb, text, text),
+revoke all on function app.invoice_stock_lines(jsonb), app.move_invoice_stock(text, jsonb, text, jsonb, text, text, date), app.at_date(date),
   app.on_invoice_stock(), app.on_invoice_deleted_stock() from public, anon, authenticated;
