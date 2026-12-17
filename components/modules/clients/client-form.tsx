@@ -23,7 +23,7 @@ const schema = z.object({
   email: z.union([z.email("Adresse e-mail invalide"), z.literal("")]),
   phone: z.string().trim().regex(/^\+?[0-9\s]{8,}$/, "Numéro de téléphone invalide"),
   city: z.string().min(1, "Ville requise"),
-  address: z.string().trim().min(3, "Adresse requise"),
+  address: z.string().trim(),
   segment: z.enum(["btp", "particulier", "revendeur", "administration", "hotellerie"]),
   status: z.enum(["actif", "inactif"]),
   ownerId: z.string().min(1, "Commercial requis"),
@@ -102,7 +102,7 @@ function ClientFormDialogContent({ open, onOpenChange, client }: { open: boolean
             <TextField control={form.control} name="phone" label="Téléphone" required type="tel" />
             <TextField control={form.control} name="email" label="E-mail" type="email" placeholder="contact@exemple.cm" />
             <SelectField control={form.control} name="city" label="Ville" required options={cityOptions} />
-            <TextField control={form.control} name="address" label="Adresse" required className="sm:col-span-2" placeholder="Quartier, rue, repère" />
+            <TextField control={form.control} name="address" label="Adresse" className="sm:col-span-2" placeholder="Quartier, rue, repère" />
           </FormGrid>
         </FormSection>
         <FormSection title="Conditions commerciales">

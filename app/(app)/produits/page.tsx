@@ -123,6 +123,8 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
     () => (allSites ? locations : locations.filter((l) => l.id === user?.locationId || stockLevels.some((x) => x.locationId === l.id))),
     [allSites, locations, user?.locationId, stockLevels]
   )
+  // Colonnes du tableau : boutiques seulement (le stock des entrepôts reste visible sur la fiche produit)
+  const columnSites = React.useMemo(() => sites.filter((s) => s.kind !== "entrepot"), [sites])
   const editableSites = React.useMemo(
     () => (!canEditStock ? [] : allSites ? locations : locations.filter((l) => l.id === user?.locationId)),
     [canEditStock, allSites, locations, user?.locationId]
@@ -234,7 +236,7 @@ function CatalogTab({ onEdit, onNew, onStock }: { onEdit?: (p: Product) => void;
     },
     { id: "promoPrice", header: "Prix promo", accessor: (p) => (p.promo ? p.promoPrice : null), cell: (p) => (p.promo ? `${formatMoney(p.promoPrice ?? 0)} → ${formatDate(p.promoEndDate)}` : "—"), exportType: "money", align: "right", defaultHidden: true },
     { id: "marginRate", header: "Marge", accessor: (p) => p.marginRate, cell: (p) => formatPercent(p.marginRate), align: "right", exportType: "percent", hideOnMobile: true },
-    ...sites.map<Column<Row>>((site) => ({
+    ...columnSites.map<Column<Row>>((site) => ({
       id: `stock-${site.id}`,
       header: site.name,
       accessor: (p) => p.bySite.get(site.id)?.quantity ?? 0,
