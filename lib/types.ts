@@ -579,6 +579,8 @@ export interface Payslip {
 export type ExpenseCategory =
   | "loyer"
   | "transport"
+  | "parking"
+  | "chantier"
   | "fournitures"
   | "marketing"
   | "maintenance"

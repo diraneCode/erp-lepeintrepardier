@@ -449,6 +449,30 @@ await as("admin", async () => {
     check("dates : une annulation garde la date du jour", c.ok)
   })
 }
+// ------------------------------------------------------------------ Vente + facture : une seule sortie de stock
+await as("admin", async () => {
+  await q(`insert into public.stock_movements (product_id, type, quantity, to_location_id, reason) values ('p2', 'entree', 10, 's1', 'Test vente facturée')`)
+  const sale = (id, extra = {}) => JSON.stringify({ id, number: "", date: "2026-11-02", boutique_id: "s1", seller_id: "e1", client_id: "cl1", channel: "boutique", payment_method: "especes", status: "livree", items: [{ productId: "p2", description: "Glycéro", quantity: 3, unitPrice: 17800, discount: 0 }], ...extra })
+  const out = async (ref) => (await q(`select coalesce(sum(case when type = 'sortie' then quantity else -quantity end), 0)::int n from public.stock_movements where reference = $1`, [ref]))[0].n
+  const [{ s: a }] = await q(`select public.create_sale($1::jsonb, true) as s`, [sale("vstk1")])
+  const [inv] = await q(`select number from public.invoices where sale_id = 'vstk1'`)
+  check("vente facturée : 3 unités sorties une seule fois", (await out(a.number)) === 3 && (await out(inv.number)) === 0, `${await out(a.number)} / ${await out(inv.number)}`)
+  check("vente facturée : seconde facture refusée", /déjà facturée/.test((await fails(`insert into public.invoices (number, client_id, boutique_id, date, due_date, items, status, amount_paid, sale_id) values ('', 'cl1', 's1', '2026-11-02', '2026-11-02', $1::jsonb, 'emise', 0, 'vstk1')`, [line(10000, "p2")])) ?? ""))
+
+  // Facture créée après coup (bouton « Générer la facture », formulaire Facturation)
+  const [{ s: b }] = await q(`select public.create_sale($1::jsonb) as s`, [sale("vstk2")])
+  const [f] = await q(`insert into public.invoices (number, client_id, boutique_id, date, due_date, items, status, amount_paid, sale_id) values ('', 'cl1', 's2', '2026-11-02', '2026-11-30', $1::jsonb, 'emise', 0, 'vstk2') returning number, items, boutique_id`, [line(10000, "p1")])
+  const [linked] = await q(`select invoice_id is not null ok from public.sales where id = 'vstk2'`)
+  check("facture d'une vente existante : stock non touché, articles et boutique de la vente", (await out(b.number)) === 3 && (await out(f.number)) === 0 && f.items[0].productId === "p2" && f.boutique_id === "s1" && linked.ok, JSON.stringify({ items: f.items, b: f.boutique_id }))
+  check("facture : lien avec la vente non modifiable", !!(await fails(`update public.invoices set sale_id = null where number = $1`, [f.number])))
+  await q(`select public.cancel_sale('vstk2')`)
+  check("annulation de la vente facturée : stock rendu une fois", (await out(b.number)) === 0, String(await out(b.number)))
+})
+const [acct] = await q(`select app.expense_account('parking') p, app.expense_account('chantier') c`)
+check("dépenses : parking et chantier imputés (612 / 605)", acct.p === "612" && acct.c === "605", JSON.stringify(acct))
+await db.exec(readFileSync(new URL("11_depenses_et_factures_de_vente.sql", SQL), "utf8"))
+await db.exec(readFileSync(new URL("11_depenses_et_factures_de_vente.sql", SQL), "utf8"))
+check("script 11 exécuté deux fois sans erreur", true)
 await as("susp", async () => {
   check("compte suspendu : plus aucun accès", (await q(`select id from public.products`)).length === 0 && (await q(`select id from public.clients`)).length === 0)
 })

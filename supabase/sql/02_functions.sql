@@ -145,7 +145,7 @@ $$;
 create or replace function app.expense_account(p_category text) returns text
 language sql immutable set search_path = '' as $$
   select case p_category
-    when 'loyer' then '622' when 'transport' then '612' when 'fournitures' then '605'
+    when 'loyer' then '622' when 'transport' then '612' when 'parking' then '612' when 'chantier' then '605' when 'fournitures' then '605'
     when 'marketing' then '627' when 'maintenance' then '624' when 'energie' then '6051'
     when 'telecom' then '628' when 'impots' then '641' when 'achats' then '601' else '658' end
 $$;
@@ -293,6 +293,57 @@ $$;
 drop trigger if exists zz_invoice_stock on public.invoices;
 create trigger zz_invoice_stock before insert or update of items, status, boutique_id on public.invoices
   for each row execute function app.on_invoice_stock();
+
+-- Une vente n'a qu'une facture, et la facture d'une vente reprend ses articles :
+-- c'est la vente qui sort le stock, jamais sa facture (pas de double sortie).
+create or replace function app.guard_invoice_sale() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_sale public.sales;
+  v_other text;
+begin
+  if tg_op = 'UPDATE' then
+    if new.sale_id is distinct from old.sale_id then
+      raise exception 'Le lien entre une facture et sa vente ne peut pas être modifié' using errcode = 'P0001';
+    end if;
+    return new;
+  end if;
+  if new.sale_id is null then return new; end if;
+  select * into v_sale from public.sales where id = new.sale_id;
+  if not found then
+    raise exception 'Vente introuvable' using errcode = 'P0002';
+  end if;
+  if v_sale.status in ('brouillon', 'annulee') then
+    raise exception 'La vente % n''est pas validée : elle ne peut pas être facturée', v_sale.number using errcode = 'P0001';
+  end if;
+  select number into v_other from public.invoices where sale_id = new.sale_id and status <> 'annulee' limit 1;
+  if v_other is not null then
+    raise exception 'La vente % est déjà facturée (facture %)', v_sale.number, v_other using errcode = 'P0001';
+  end if;
+  -- Mêmes articles et même boutique que la vente
+  new.items := v_sale.items;
+  new.boutique_id := v_sale.boutique_id;
+  new.client_id := coalesce(new.client_id, v_sale.client_id);
+  return new;
+end;
+$$;
+drop trigger if exists invoice_sale_guard on public.invoices;
+create trigger invoice_sale_guard before insert or update of sale_id on public.invoices
+  for each row execute function app.guard_invoice_sale();
+
+-- La vente pointe vers sa facture
+create or replace function app.link_invoice_sale() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.sale_id is not null then
+    update public.sales set invoice_id = new.id where id = new.sale_id and invoice_id is distinct from new.id;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists invoice_sale_link on public.invoices;
+create trigger invoice_sale_link after insert on public.invoices
+  for each row execute function app.link_invoice_sale();
 
 create or replace function app.on_invoice_deleted_stock() returns trigger
 language plpgsql security definer set search_path = '' as $$

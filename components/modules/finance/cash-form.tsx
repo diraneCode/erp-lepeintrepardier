@@ -40,7 +40,7 @@ const schema = z
     slipNumber: z.string().trim().max(60).optional(),
     depositor: z.string().trim().max(120).optional(),
     // Dépense
-    category: z.enum(["loyer", "transport", "fournitures", "marketing", "maintenance", "energie", "telecom", "impots", "achats", "autres"]),
+    category: z.enum(["loyer", "transport", "parking", "chantier", "fournitures", "marketing", "maintenance", "energie", "telecom", "impots", "achats", "autres"]),
     supplier: z.string().trim().max(120).optional(),
     hasReceipt: z.boolean(),
   })

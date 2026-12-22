@@ -12,7 +12,9 @@ import { LineItemsEditor, emptyLine, lineItemsSchema, productQuantities, stockSh
 import { FormDialog, FormGrid, FormSection } from "@/components/shared/form-dialog"
 import { useLookups } from "@/hooks/use-lookups"
 import { useCurrentUser, useModuleAccess, useScopedClientOptions } from "@/hooks/use-access"
-import { nextNumber, uid, useStore } from "@/lib/store"
+import { formatDate, formatMoney } from "@/lib/format"
+import { documentTotals } from "@/lib/calc"
+import { nextNumber, uid, useCollection, useStore } from "@/lib/store"
 import type { Invoice } from "@/lib/types"
 import { lazyDialog } from "@/components/shared/lazy-dialog"
 
@@ -25,6 +27,8 @@ const schema = z
     status: z.enum(["brouillon", "emise"]),
     items: lineItemsSchema,
     notes: z.string().optional(),
+    /** Vente facturée : c'est elle qui sort le stock, pas la facture */
+    saleId: z.string(),
   })
   .refine((v) => v.dueDate >= v.date, { path: ["dueDate"], message: "L'échéance doit suivre la date de facture" })
 type FormValues = z.infer<typeof schema>
@@ -37,6 +41,7 @@ const defaults = (inv?: Invoice): FormValues => ({
   status: inv?.status === "brouillon" ? "brouillon" : "emise",
   items: inv?.items ?? [{ ...emptyLine }],
   notes: inv?.notes ?? "",
+  saleId: inv?.saleId ?? "",
 })
 
 function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boolean; onOpenChange: (o: boolean) => void; invoice?: Invoice }) {
@@ -52,9 +57,31 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
   const issued = !!invoice && invoice.status !== "brouillon"
   const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: defaults(invoice) })
 
-  const boutiqueId = useWatch({ control: form.control, name: "boutiqueId" })
+  const [boutiqueId, clientId, saleId] = useWatch({ control: form.control, name: ["boutiqueId", "clientId", "saleId"] })
+  // Ventes validées du client, pas encore facturées : à facturer telles quelles plutôt que ressaisies
+  const sales = useCollection("sales", open && !invoice)
+  const openSales = React.useMemo(
+    () => (clientId ? sales.filter((s) => s.clientId === clientId && !s.invoiceId && s.status !== "brouillon" && s.status !== "annulee") : []),
+    [sales, clientId],
+  )
+  const saleOptions = openSales.map((s) => ({ value: s.id, label: `${s.number} · ${formatDate(s.date)}`, hint: formatMoney(documentTotals(s.items).total) }))
+  React.useEffect(() => {
+    if (invoice) return
+    const sale = saleId ? openSales.find((s) => s.id === saleId) : undefined
+    if (saleId && !sale) {
+      form.setValue("saleId", "")
+      return
+    }
+    if (!sale) return
+    form.setValue("items", sale.items, { shouldValidate: true })
+    form.setValue("boutiqueId", sale.boutiqueId, { shouldValidate: true })
+    form.setValue("date", sale.date, { shouldValidate: true })
+    form.setValue("status", "emise")
+    if (form.getValues("dueDate") < sale.date) form.setValue("dueDate", sale.date)
+  }, [saleId, openSales, invoice, form])
+  const fromSale = !!invoice?.saleId || !!saleId
   // Stock suivi par la facture : facture d'une vente (stock porté par la vente) et anciennes factures émises exclues
-  const tracksStock = !invoice || (!invoice.saleId && (invoice.status === "brouillon" || !!invoice.stockMoved))
+  const tracksStock = !fromSale && (!invoice || invoice.status === "brouillon" || !!invoice.stockMoved)
   // Modification : les quantités déjà sorties par cette facture restent disponibles pour elle
   const stockCredit = React.useMemo(
     () => (invoice?.stockMoved && invoice.boutiqueId === boutiqueId ? productQuantities(invoice.items) : undefined),
@@ -75,11 +102,14 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
       }
     }
     if (invoice) {
-      if (!(await updateInvoice(invoice.id, { ...values, notes: values.notes ?? "" }))) return
+      const { saleId: _sid, ...rest } = values
+      void _sid
+      if (!(await updateInvoice(invoice.id, { ...rest, notes: rest.notes ?? "" }))) return
       toast.success("Facture mise à jour", { description: invoice.number })
     } else {
       const number = nextNumber("FAC", useStore.getState().invoices)
-      if (!(await createInvoice({ ...values, id: uid("f"), number, amountPaid: 0 }))) return
+      const { saleId: sid, ...rest } = values
+      if (!(await createInvoice({ ...rest, id: uid("f"), number, amountPaid: 0, ...(sid ? { saleId: sid } : {}) }))) return
       toast.success(values.status === "brouillon" ? "Brouillon enregistré" : "Facture émise", { description: number })
     }
     onOpenChange(false)
@@ -91,8 +121,8 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
       onOpenChange={onOpenChange}
       title={invoice ? `Modifier ${invoice.number}` : "Nouvelle facture"}
       description={
-        invoice?.saleId
-          ? "Facture issue d'une vente : les produits et quantités ne se corrigent qu'en annulant la vente."
+        fromSale
+          ? "Facture d'une vente : la vente a déjà sorti les produits du stock, la facture n'y touche pas. Les produits et quantités viennent de la vente."
           : issued
             ? "L'écriture de vente sera recalculée. Le total ne peut pas descendre sous le montant déjà encaissé."
             : "À l'émission, les produits sortent du stock de la boutique et l'écriture de vente est générée."
@@ -108,7 +138,17 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
             <SelectField control={form.control} name="status" label="Statut" required disabled={issued} options={[{ value: "brouillon", label: "Brouillon" }, { value: "emise", label: "Émise" }]} />
             <DateField control={form.control} name="date" label="Date de facture" required />
             <DateField control={form.control} name="dueDate" label="Échéance" required />
-            <SelectField control={form.control} name="boutiqueId" label="Point de vente" required options={shopOptions} />
+            <SelectField control={form.control} name="boutiqueId" label="Point de vente" required options={shopOptions} disabled={fromSale} />
+            {!invoice && (openSales.length > 0 || !!saleId) && (
+              <ComboboxField
+                control={form.control}
+                name="saleId"
+                label="Vente à facturer"
+                options={[{ value: "", label: "Aucune : nouvelle facture (sort du stock)" }, ...saleOptions]}
+                description={saleId ? "Articles repris de la vente ; le stock n'est pas touché une seconde fois." : `${openSales.length} vente(s) de ce client non facturée(s) : choisissez-la plutôt que de ressaisir les articles.`}
+                className="sm:col-span-3"
+              />
+            )}
           </FormGrid>
         </FormSection>
         <FormSection title="Lignes">

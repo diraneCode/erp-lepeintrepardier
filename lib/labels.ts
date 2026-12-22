@@ -218,6 +218,8 @@ export const payslipStatus: LabelMap<PayslipStatus> = {
 export const expenseCategory: Record<ExpenseCategory, string> = {
   loyer: "Loyer",
   transport: "Transport & carburant",
+  parking: "Parking",
+  chantier: "Chantier",
   fournitures: "Fournitures",
   marketing: "Marketing",
   maintenance: "Maintenance",

@@ -18,7 +18,7 @@ import { lazyDialog } from "@/components/shared/lazy-dialog"
 
 const schema = z.object({
   date: z.string().min(1, "Date requise").refine((d) => d <= format(new Date(), "yyyy-MM-dd"), "La date ne peut être dans le futur"),
-  category: z.enum(["loyer", "transport", "fournitures", "marketing", "maintenance", "energie", "telecom", "impots", "achats", "autres"]),
+  category: z.enum(["loyer", "transport", "parking", "chantier", "fournitures", "marketing", "maintenance", "energie", "telecom", "impots", "achats", "autres"]),
   description: z.string().trim().min(3, "Description requise"),
   supplier: z.string().trim().min(2, "Fournisseur / bénéficiaire requis"),
   amount: z.number({ error: "Montant requis" }).positive("Le montant doit être positif").max(100_000_000, "Montant anormalement élevé"),

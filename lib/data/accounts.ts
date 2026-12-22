@@ -46,6 +46,8 @@ export const ACCOUNT_CLASSES: Record<number, string> = {
 export const EXPENSE_ACCOUNT: Record<ExpenseCategory, string> = {
   loyer: "622",
   transport: "612",
+  parking: "612",
+  chantier: "605",
   fournitures: "605",
   marketing: "627",
   maintenance: "624",
