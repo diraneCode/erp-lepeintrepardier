@@ -112,6 +112,7 @@ export default function SalesPage() {
     return {
       revenue,
       count: valid.length,
+      units: valid.reduce((s, r) => s + r.units, 0),
       basket: valid.length ? revenue / valid.length : 0,
       margin,
       marginRate: revenue ? (margin / revenue) * 100 : 0,
@@ -132,16 +133,21 @@ export default function SalesPage() {
     return topWithOther([...m].map(([name, value]) => ({ name, value })))
   }, [valid, shopName, acc.global])
   const topProducts = React.useMemo(() => {
-    const m = new Map<string, number>()
+    const m = new Map<string, { value: number; qty: number }>()
     // Lignes libres regroupées par désignation
     valid.forEach((s) => s.items.forEach((i) => {
       const key = i.productId || `libre:${i.description}`
-      m.set(key, (m.get(key) ?? 0) + i.quantity * i.unitPrice * (1 - i.discount / 100))
+      const cur = m.get(key) ?? { value: 0, qty: 0 }
+      m.set(key, { value: cur.value + i.quantity * i.unitPrice * (1 - i.discount / 100), qty: cur.qty + i.quantity })
     }))
     return [...m]
-      .sort((a, b) => b[1] - a[1])
+      .sort((a, b) => b[1].value - a[1].value)
       .slice(0, 6)
-      .map(([id, value]) => ({ label: id.startsWith("libre:") ? `${id.slice(6)} (ligne libre)` : productById.get(id)?.name ?? "—", value }))
+      .map(([id, { value, qty }]) => ({
+        label: id.startsWith("libre:") ? `${id.slice(6)} (ligne libre)` : productById.get(id)?.name ?? "—",
+        value,
+        sub: `${formatNumber(qty)} vendu(s)`,
+      }))
   }, [valid, productById])
 
   const downloadTicket = (s: Row) =>
@@ -167,6 +173,9 @@ export default function SalesPage() {
     toast.success("Facture générée")
   }
 
+  // « 2 × Acrylique 20 L » pour chaque ligne de la vente
+  const linesLabel = (s: Row) => s.items.map((i) => `${formatNumber(i.quantity)} × ${(i.productId && productById.get(i.productId)?.name) || i.description}`)
+
   const columns: Column<Row>[] = [
     { id: "number", header: "N° vente", accessor: (s) => s.number, cell: (s) => <span className="font-medium">{s.number}</span> },
     { id: "date", header: "Date", accessor: (s) => s.date, cell: (s) => formatDate(s.date), exportType: "date" },
@@ -175,7 +184,24 @@ export default function SalesPage() {
     { id: "seller", header: "Vendeur", accessor: (s) => employeeName(s.sellerId), hideOnMobile: true, defaultHidden: true },
     { id: "channel", header: "Canal", accessor: (s) => saleChannel[s.channel], hideOnMobile: true, defaultHidden: true },
     { id: "payment", header: "Paiement", accessor: (s) => paymentMethod[s.paymentMethod], hideOnMobile: true },
-    { id: "units", header: "Articles", accessor: (s) => s.units, align: "right", exportType: "number", hideOnMobile: true, defaultHidden: true },
+    {
+      id: "products",
+      header: "Produits vendus",
+      accessor: (s) => linesLabel(s).join(", "),
+      cell: (s) => {
+        const lines = linesLabel(s)
+        return (
+          <div className="flex flex-col text-xs leading-5">
+            {lines.slice(0, 3).map((l, k) => <span key={k} className="truncate">{l}</span>)}
+            {lines.length > 3 && <span className="text-muted-foreground">+ {lines.length - 3} autre(s)</span>}
+          </div>
+        )
+      },
+      className: "max-w-[260px]",
+      sortable: false,
+      hideOnMobile: true,
+    },
+    { id: "units", header: "Qté", accessor: (s) => s.units, cell: (s) => formatNumber(s.units), align: "right", exportType: "number", footer: (r) => formatNumber(r.reduce((a, s) => a + s.units, 0)) },
     { id: "total", header: "Total", accessor: (s) => s.total, cell: (s) => <span className="font-medium">{formatMoney(s.total)}</span>, align: "right", exportType: "money", footer: (r) => formatMoney(r.reduce((a, s) => a + s.total, 0)) },
     { id: "margin", header: "Marge", accessor: (s) => s.margin, cell: (s) => formatMoney(s.margin), align: "right", exportType: "money", hideOnMobile: true, footer: (r) => formatMoney(r.reduce((a, s) => a + s.margin, 0)) },
     { id: "status", header: "Statut", accessor: (s) => saleStatus[s.status].label, cell: (s) => <StatusBadge def={saleStatus[s.status]} /> },
@@ -203,7 +229,7 @@ export default function SalesPage() {
       </Card>
       <StatGrid>
         <StatCard index={0} label="Chiffre d'affaires" value={formatMoney(kpis.revenue, { compact: true })} icon={LuCircleDollarSign} delta={kpis.delta} />
-        <StatCard index={1} label="Nombre de ventes" value={formatNumber(kpis.count)} icon={LuShoppingBag} tone="blue" hint="hors brouillons et annulations" />
+        <StatCard index={1} label="Nombre de ventes" value={formatNumber(kpis.count)} icon={LuShoppingBag} tone="blue" hint={`${formatNumber(kpis.units)} article(s) vendu(s)`} />
         <StatCard index={2} label="Panier moyen" value={formatMoney(kpis.basket, { compact: true })} icon={LuShoppingCart} tone="orange" />
         <StatCard index={3} label="Marge brute" value={formatMoney(kpis.margin, { compact: true })} icon={LuTrendingUp} tone="green" hint={`taux ${formatPercent(kpis.marginRate)}`} />
       </StatGrid>
@@ -222,7 +248,7 @@ export default function SalesPage() {
         </ChartCard>
       </div>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <ChartCard title="Meilleurs produits" description="CA sur la période">
+        <ChartCard title="Meilleurs produits" description="CA et quantités vendues sur la période">
           <RankingBars items={topProducts} />
         </ChartCard>
         <Card className="xl:col-span-2">
