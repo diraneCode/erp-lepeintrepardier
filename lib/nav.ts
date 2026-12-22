@@ -9,6 +9,7 @@ import {
   LuClipboardCheck,
   LuClock,
   LuFileText,
+  LuHistory,
   LuIdCard,
   LuLayoutDashboard,
   LuMegaphone,
@@ -75,7 +76,8 @@ export const NAV: NavGroup[] = [
     label: "Produits & logistique",
     items: [
       { title: "Produits", href: "/produits", icon: LuPackage, description: "Catalogue et catégories", keywords: "articles catalogue", module: "produits" },
-      { title: "Stock", href: "/stock", icon: LuBoxes, description: "Niveaux et mouvements de stock", keywords: "inventaire", module: "stock" },
+      { title: "Stock", href: "/stock", icon: LuBoxes, description: "Niveaux de stock par site et alertes", keywords: "inventaire niveaux", module: "stock" },
+      { title: "Historique du stock", href: "/stock/historique", icon: LuHistory, description: "Tous les mouvements de stock, datés et détaillés", keywords: "mouvements entrees sorties transferts tracabilite journal", module: "stock" },
       { title: "Inventaire", href: "/inventaire", icon: LuClipboardCheck, description: "Comptages, écarts et ajustements de stock", keywords: "inventaire comptage ecart ajustement", module: "inventaire" },
       { title: "Magasins", href: "/magasins", icon: LuWarehouse, description: "Entrepôts et dépôts", keywords: "entrepots", module: "magasins" },
       { title: "Boutiques", href: "/boutiques", icon: LuStore, description: "Points de vente", keywords: "points de vente", module: "boutiques" },

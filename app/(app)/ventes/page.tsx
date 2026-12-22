@@ -18,6 +18,7 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ChartCard } from "@/components/shared/chart-card"
 import { DonutChart, RankingBars, TimeBarChart, bucketByPeriod, topWithOther } from "@/components/shared/charts"
 import { ConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -31,6 +32,7 @@ import { StatusBadge } from "@/components/shared/status-badge"
 import { UrlActions } from "@/components/shared/url-actions"
 import { DocumentLines, toDocumentClient, toDocumentLines } from "@/components/modules/commercial/document-lines"
 import { SaleFormDialog } from "@/components/modules/commercial/sale-form"
+import { SoldProducts } from "@/components/modules/commercial/sold-products"
 import { useFilters, type FilterConfig } from "@/hooks/use-filters"
 import { useLookups } from "@/hooks/use-lookups"
 import { useAccess, useModuleAccess, useScopedData } from "@/hooks/use-access"
@@ -58,6 +60,7 @@ export default function SalesPage() {
   const canInvoice = !!access("facturation")?.write
   // Modification d'une vente : caissière (sa boutique) et administration
   const canEditSale = acc.write && (role === "caissiere" || role === "super_admin")
+  const [tab, setTab] = React.useState("ventes")
   const [formOpen, setFormOpen] = useTransientState(false)
   const [editing, setEditing] = useTransientState<Sale | undefined>(undefined)
   const [viewing, setViewing] = useTransientState<Row | null>(null)
@@ -209,88 +212,99 @@ export default function SalesPage() {
 
   return (
     <Page>
-      <UrlActions onNew={() => acc.write && setFormOpen(true)} onQuery={filters.setSearch} />
-      <PageHeader
-        icon={LuShoppingCart}
-        title="Ventes"
-        description="Suivi des ventes par boutique, vendeur, canal et mode de paiement."
-        actions={
-          acc.write && (
-            <Button onClick={() => setFormOpen(true)}>
-              <LuPlus /> Nouvelle vente
-            </Button>
-          )
-        }
-      />
-      <Card>
-        <CardContent>
-          <FilterBar filters={filters} />
-        </CardContent>
-      </Card>
-      <StatGrid>
-        <StatCard index={0} label="Chiffre d'affaires" value={formatMoney(kpis.revenue, { compact: true })} icon={LuCircleDollarSign} delta={kpis.delta} />
-        <StatCard index={1} label="Nombre de ventes" value={formatNumber(kpis.count)} icon={LuShoppingBag} tone="blue" hint={`${formatNumber(kpis.units)} article(s) vendu(s)`} />
-        <StatCard index={2} label="Panier moyen" value={formatMoney(kpis.basket, { compact: true })} icon={LuShoppingCart} tone="orange" />
-        <StatCard index={3} label="Marge brute" value={formatMoney(kpis.margin, { compact: true })} icon={LuTrendingUp} tone="green" hint={`taux ${formatPercent(kpis.marginRate)}`} />
-      </StatGrid>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <ChartCard title="Évolution du chiffre d'affaires" description={`CA et marge brute par ${trend.granularity}`} className="xl:col-span-2">
-          <TimeBarChart
-            data={trend.data}
-            series={[
-              { key: "revenue", label: "CA", color: "var(--chart-1)" },
-              { key: "margin", label: "Marge brute", color: "var(--chart-2)" },
-            ]}
-          />
-        </ChartCard>
-        <ChartCard title={acc.global ? "Répartition par boutique" : "Répartition par canal"} description="Part du CA">
-          <DonutChart data={byShop} centerValue={formatMoney(kpis.revenue, { compact: true })} centerLabel="CA total" />
-        </ChartCard>
-      </div>
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-        <ChartCard title="Meilleurs produits" description="CA et quantités vendues sur la période">
-          <RankingBars items={topProducts} />
-        </ChartCard>
-        <Card className="xl:col-span-2">
-          <CardContent>
-            <DataTable
-              data={data}
-              columns={columns}
-              getRowId={(s) => s.id}
-              onRowClick={setViewing}
-              selectable={acc.global && acc.write}
-              defaultSort={{ id: "date", desc: true }}
-              exportOptions={{
-                filename: "ventes",
-                title: "Journal des ventes",
-                subtitle: filters.describe(),
-                summary: [
-                  { label: "CA", value: formatMoney(kpis.revenue) },
-                  { label: "Ventes", value: formatNumber(kpis.count) },
-                  { label: "Panier moyen", value: formatMoney(kpis.basket) },
-                  { label: "Marge brute", value: formatMoney(kpis.margin) },
-                ],
-              }}
-              bulkActions={(sel) => (
-                <Button variant="destructive" size="sm" onClick={() => setToDelete(sel.map((s) => s.id))}>
-                  <LuTrash2 /> Supprimer
+      <UrlActions onNew={() => acc.write && setFormOpen(true)} onQuery={(q) => { setTab("ventes"); filters.setSearch(q) }} />
+      <Tabs value={tab} onValueChange={setTab} className="gap-6">
+        <PageHeader
+          icon={LuShoppingCart}
+          title="Ventes"
+          description="Suivi des ventes par boutique, vendeur, canal et mode de paiement."
+          actions={
+            <>
+              <TabsList>
+                <TabsTrigger value="ventes">Ventes</TabsTrigger>
+                <TabsTrigger value="produits">Produits vendus</TabsTrigger>
+              </TabsList>
+              {acc.write && (
+                <Button onClick={() => setFormOpen(true)}>
+                  <LuPlus /> Nouvelle vente
                 </Button>
               )}
-              rowActions={(s) => (
-                <RowActions
-                  actions={[
-                    { label: "Voir le détail", icon: LuEye, onSelect: () => setViewing(s) },
-                    { label: "Modifier", icon: LuPencil, onSelect: () => { setEditing(s); setFormOpen(true) }, hidden: s.status === "annulee" || !canEditSale },
-                    { label: "Ticket PDF", icon: LuFileDown, onSelect: () => downloadTicket(s) },
-                    { label: "Générer la facture", icon: LuReceipt, onSelect: () => invoiceSale(s), hidden: !s.clientId || !!s.invoiceId || s.status === "annulee" || !acc.write || !canInvoice },
-                    { label: "Annuler la vente", icon: LuBan, destructive: true, separatorBefore: true, onSelect: () => setToCancel(s), hidden: s.status === "annulee" || !acc.write },
-                  ]}
+            </>
+          }
+        />
+        <TabsContent value="ventes" className="flex min-w-0 flex-col gap-6">
+          <Card>
+            <CardContent>
+              <FilterBar filters={filters} />
+            </CardContent>
+          </Card>
+          <StatGrid>
+            <StatCard index={0} label="Chiffre d'affaires" value={formatMoney(kpis.revenue, { compact: true })} icon={LuCircleDollarSign} delta={kpis.delta} />
+            <StatCard index={1} label="Nombre de ventes" value={formatNumber(kpis.count)} icon={LuShoppingBag} tone="blue" hint={`${formatNumber(kpis.units)} article(s) vendu(s)`} />
+            <StatCard index={2} label="Panier moyen" value={formatMoney(kpis.basket, { compact: true })} icon={LuShoppingCart} tone="orange" />
+            <StatCard index={3} label="Marge brute" value={formatMoney(kpis.margin, { compact: true })} icon={LuTrendingUp} tone="green" hint={`taux ${formatPercent(kpis.marginRate)}`} />
+          </StatGrid>
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <ChartCard title="Évolution du chiffre d'affaires" description={`CA et marge brute par ${trend.granularity}`} className="xl:col-span-2">
+              <TimeBarChart
+                data={trend.data}
+                series={[
+                  { key: "revenue", label: "CA", color: "var(--chart-1)" },
+                  { key: "margin", label: "Marge brute", color: "var(--chart-2)" },
+                ]}
+              />
+            </ChartCard>
+            <ChartCard title={acc.global ? "Répartition par boutique" : "Répartition par canal"} description="Part du CA">
+              <DonutChart data={byShop} centerValue={formatMoney(kpis.revenue, { compact: true })} centerLabel="CA total" />
+            </ChartCard>
+          </div>
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+            <ChartCard title="Meilleurs produits" description="CA et quantités vendues sur la période">
+              <RankingBars items={topProducts} />
+            </ChartCard>
+            <Card className="xl:col-span-2">
+              <CardContent>
+                <DataTable
+                  data={data}
+                  columns={columns}
+                  getRowId={(s) => s.id}
+                  onRowClick={setViewing}
+                  selectable={acc.global && acc.write}
+                  defaultSort={{ id: "date", desc: true }}
+                  exportOptions={{
+                    filename: "ventes",
+                    title: "Journal des ventes",
+                    subtitle: filters.describe(),
+                    summary: [
+                      { label: "CA", value: formatMoney(kpis.revenue) },
+                      { label: "Ventes", value: formatNumber(kpis.count) },
+                      { label: "Panier moyen", value: formatMoney(kpis.basket) },
+                      { label: "Marge brute", value: formatMoney(kpis.margin) },
+                    ],
+                  }}
+                  bulkActions={(sel) => (
+                    <Button variant="destructive" size="sm" onClick={() => setToDelete(sel.map((s) => s.id))}>
+                      <LuTrash2 /> Supprimer
+                    </Button>
+                  )}
+                  rowActions={(s) => (
+                    <RowActions
+                      actions={[
+                        { label: "Voir le détail", icon: LuEye, onSelect: () => setViewing(s) },
+                        { label: "Modifier", icon: LuPencil, onSelect: () => { setEditing(s); setFormOpen(true) }, hidden: s.status === "annulee" || !canEditSale },
+                        { label: "Ticket PDF", icon: LuFileDown, onSelect: () => downloadTicket(s) },
+                        { label: "Générer la facture", icon: LuReceipt, onSelect: () => invoiceSale(s), hidden: !s.clientId || !!s.invoiceId || s.status === "annulee" || !acc.write || !canInvoice },
+                        { label: "Annuler la vente", icon: LuBan, destructive: true, separatorBefore: true, onSelect: () => setToCancel(s), hidden: s.status === "annulee" || !acc.write },
+                      ]}
+                    />
+                  )}
                 />
-              )}
-            />
-          </CardContent>
-        </Card>
-      </div>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+        <TabsContent value="produits" className="min-w-0">{tab === "produits" && <SoldProducts />}</TabsContent>
+      </Tabs>
 
       <SaleFormDialog open={formOpen} onOpenChange={(o) => { setFormOpen(o); if (!o) setEditing(undefined) }} sale={editing} />
 

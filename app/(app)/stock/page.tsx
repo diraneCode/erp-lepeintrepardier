@@ -1,10 +1,13 @@
 "use client"
 
 import * as React from "react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import {
   LuArrowRightLeft,
   LuBoxes,
   LuCircleAlert,
+  LuHistory,
   LuPackageMinus,
   LuPackagePlus,
   LuPackageX,
@@ -16,9 +19,8 @@ import {
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ChartCard } from "@/components/shared/chart-card"
-import { RankingBars, TimeBarChart, bucketByPeriod } from "@/components/shared/charts"
+import { RankingBars } from "@/components/shared/charts"
 import { DataTable, type Column } from "@/components/shared/data-table"
 import { FilterBar } from "@/components/shared/filter-bar"
 import { Page, PageHeader } from "@/components/shared/page"
@@ -30,9 +32,8 @@ import { useFilters, type FilterConfig } from "@/hooks/use-filters"
 import { useLookups } from "@/hooks/use-lookups"
 import { useModuleAccess, useScopedData } from "@/hooks/use-access"
 import { useTransientState } from "@/hooks/use-transient-state"
-import { formatDateTime, formatMoney, formatNumber } from "@/lib/format"
-import { movementType, toOptions } from "@/lib/labels"
-import type { StockLevel, StockMovement } from "@/lib/types"
+import { formatMoney, formatNumber } from "@/lib/format"
+import type { StockLevel } from "@/lib/types"
 import { alertThreshold } from "@/lib/products"
 import { cn } from "@/lib/utils"
 
@@ -47,7 +48,6 @@ type LevelRow = StockLevel & { productName: string; brand: string; categoryId: s
 
 export default function StockPage() {
   const acc = useModuleAccess("stock")
-  const [tab, setTab] = React.useState("niveaux")
   const [formOpen, setFormOpen] = useTransientState(false)
   const [preset, setPreset] = useTransientState<MovementPreset | undefined>(undefined)
   const openMovement = (p?: MovementPreset) => {
@@ -57,36 +57,35 @@ export default function StockPage() {
 
   return (
     <Page>
-      <Tabs value={tab} onValueChange={setTab} className="gap-6">
-        <PageHeader
-          icon={LuBoxes}
-          title="Stock"
-          description="Niveaux par entrepôt et boutique, alertes et traçabilité des mouvements."
-          actions={
-            <>
-              <TabsList>
-                <TabsTrigger value="niveaux">Niveaux</TabsTrigger>
-                <TabsTrigger value="mouvements">Mouvements</TabsTrigger>
-              </TabsList>
-              {acc.write && (
-                <Button onClick={() => openMovement()}>
-                  <LuPlus /> Nouveau mouvement
-                </Button>
-              )}
-            </>
-          }
-        />
-        <TabsContent value="niveaux">
-          <LevelsTab onMovement={acc.write ? openMovement : undefined} global={acc.global} />
-        </TabsContent>
-        <TabsContent value="mouvements">{tab === "mouvements" && <MovementsTab global={acc.global} />}</TabsContent>
-      </Tabs>
+      <PageHeader
+        icon={LuBoxes}
+        title="Stock"
+        description="Niveaux par entrepôt et boutique et alertes. Chaque mouvement est tracé dans l'historique."
+        actions={
+          <>
+            <Button variant="outline" asChild>
+              <Link href="/stock/historique">
+                <LuHistory /> Historique
+              </Link>
+            </Button>
+            {acc.write && (
+              <Button onClick={() => openMovement()}>
+                <LuPlus /> Nouveau mouvement
+              </Button>
+            )}
+          </>
+        }
+      />
+      <LevelsTab onMovement={acc.write ? openMovement : undefined} global={acc.global} />
       <MovementFormDialog open={formOpen} onOpenChange={setFormOpen} preset={preset} />
     </Page>
   )
 }
 
+const historyHref = (r: LevelRow) => `/stock/historique?produit=${encodeURIComponent(r.productId)}&site=${encodeURIComponent(r.locationId)}`
+
 function LevelsTab({ onMovement, global }: { onMovement?: (p: MovementPreset) => void; global: boolean }) {
+  const router = useRouter()
   const { stockLevels: levels } = useScopedData(["stockLevels"])
   const { productById, locationById, categoryOptions, locationOptions, locationName } = useLookups(["productById", "locationById", "categoryOptions", "locationOptions", "locationName"])
 
@@ -224,102 +223,22 @@ function LevelsTab({ onMovement, global }: { onMovement?: (p: MovementPreset) =>
               )
             })}
             exportOptions={{ filename: "etat-des-stocks", title: "État des stocks", subtitle: filters.describe(), summary: [{ label: "Valeur du stock", value: formatMoney(k.value) }, { label: "Unités", value: formatNumber(k.units) }, { label: "Sous le seuil", value: formatNumber(k.low) }, { label: "Ruptures", value: formatNumber(k.out) }] }}
-            rowActions={onMovement && ((r) => (
+            onRowClick={(r) => router.push(historyHref(r))}
+            rowActions={(r) => (
               <RowActions
                 actions={[
-                  { label: "Entrée de stock", icon: LuPackagePlus, onSelect: () => onMovement({ type: "entree", productId: r.productId, locationId: r.locationId }) },
-                  { label: "Sortie de stock", icon: LuPackageMinus, onSelect: () => onMovement({ type: "sortie", productId: r.productId, locationId: r.locationId }) },
-                  { label: "Transférer", icon: LuArrowRightLeft, onSelect: () => onMovement({ type: "transfert", productId: r.productId, locationId: r.locationId }) },
-                  { label: "Ajuster (inventaire)", icon: LuScale, onSelect: () => onMovement({ type: "ajustement", productId: r.productId, locationId: r.locationId }) },
+                  { label: "Voir l'historique", icon: LuHistory, onSelect: () => router.push(historyHref(r)) },
+                  ...(onMovement
+                    ? [
+                        { label: "Entrée de stock", icon: LuPackagePlus, separatorBefore: true, onSelect: () => onMovement({ type: "entree", productId: r.productId, locationId: r.locationId }) },
+                        { label: "Sortie de stock", icon: LuPackageMinus, onSelect: () => onMovement({ type: "sortie", productId: r.productId, locationId: r.locationId }) },
+                        { label: "Transférer", icon: LuArrowRightLeft, onSelect: () => onMovement({ type: "transfert", productId: r.productId, locationId: r.locationId }) },
+                        { label: "Ajuster (inventaire)", icon: LuScale, onSelect: () => onMovement({ type: "ajustement", productId: r.productId, locationId: r.locationId }) },
+                      ]
+                    : []),
                 ]}
               />
-            ))}
-          />
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
-
-function MovementsTab({ global }: { global: boolean }) {
-  const { stockMovements: movements } = useScopedData(["stockMovements"])
-  const { productName, locationName, employeeName, productOptions, locationOptions, employeeOptions, productById } = useLookups(["productName", "locationName", "employeeName", "productOptions", "locationOptions", "employeeOptions", "productById"])
-
-  const config = React.useMemo<FilterConfig<StockMovement>>(
-    () => ({
-      search: { placeholder: "Référence, produit, motif…", fields: (m) => [m.reference, productById.get(m.productId)?.name, m.reason] },
-      date: { label: "Date du mouvement", accessor: (m) => m.date, defaultPreset: "30d" },
-      facets: [
-        { id: "type", label: "Type", options: toOptions(movementType), accessor: (m) => m.type },
-        { id: "product", label: "Produit", options: productOptions, accessor: (m) => m.productId },
-        { id: "from", label: "Origine", options: locationOptions, accessor: (m) => m.fromLocationId ?? "" },
-        { id: "to", label: "Destination", options: locationOptions, accessor: (m) => m.toLocationId ?? "" },
-        ...(global ? [{ id: "user", label: "Opérateur", options: employeeOptions, accessor: (m: StockMovement) => m.userId }] : []),
-      ],
-      ranges: [{ id: "quantity", label: "Quantité", unit: "unités", accessor: (m) => m.quantity }],
-    }),
-    [productById, productOptions, locationOptions, employeeOptions, global]
-  )
-  const filters = useFilters(movements, config)
-  const data = filters.filtered
-  const sumOf = (t: StockMovement["type"]) => data.filter((m) => m.type === t).reduce((s, m) => s + m.quantity, 0)
-  const trend = React.useMemo(
-    () =>
-      bucketByPeriod(data, (m) => m.date.slice(0, 10), { entree: (m) => (m.type === "entree" ? m.quantity : 0), sortie: (m) => (m.type === "sortie" ? m.quantity : 0), transfert: (m) => (m.type === "transfert" ? m.quantity : 0) }, filters.state.date),
-    [data, filters.state.date]
-  )
-
-  const columns: Column<StockMovement>[] = [
-    { id: "date", header: "Date", accessor: (m) => m.date, cell: (m) => <span className="whitespace-nowrap">{formatDateTime(m.date)}</span>, exportValue: (m) => formatDateTime(m.date) },
-    { id: "reference", header: "Référence", accessor: (m) => m.reference ?? "", cell: (m) => (m.reference ? <span className="font-medium">{m.reference}</span> : <span className="text-muted-foreground">—</span>) },
-    { id: "type", header: "Type", accessor: (m) => movementType[m.type].label, cell: (m) => <StatusBadge def={movementType[m.type]} /> },
-    { id: "product", header: "Produit", accessor: (m) => productName(m.productId), className: "max-w-[240px] truncate" },
-    {
-      id: "quantity",
-      header: "Qté",
-      accessor: (m) => m.quantity,
-      cell: (m) => <span className={cn("font-medium tabular", m.type === "entree" && "text-success", m.type === "sortie" && "text-destructive")}>{m.type === "entree" ? "+" : m.type === "sortie" ? "−" : ""}{formatNumber(Math.abs(m.quantity))}{m.type === "ajustement" && m.quantity < 0 ? " (−)" : ""}</span>,
-      align: "right",
-      exportType: "number",
-    },
-    { id: "from", header: "Origine", accessor: (m) => locationName(m.fromLocationId), hideOnMobile: true },
-    { id: "to", header: "Destination", accessor: (m) => locationName(m.toLocationId), hideOnMobile: true },
-    { id: "reason", header: "Motif", accessor: (m) => m.reason, hideOnMobile: true },
-    { id: "user", header: "Opérateur", accessor: (m) => employeeName(m.userId), defaultHidden: true },
-  ]
-
-  return (
-    <div className="flex flex-col gap-6">
-      <Card>
-        <CardContent>
-          <FilterBar filters={filters} />
-        </CardContent>
-      </Card>
-      <StatGrid>
-        <StatCard index={0} label="Entrées" value={formatNumber(sumOf("entree"))} icon={LuPackagePlus} tone="green" hint="unités reçues" />
-        <StatCard index={1} label="Sorties" value={formatNumber(sumOf("sortie"))} icon={LuPackageMinus} tone="red" hint="unités sorties" />
-        <StatCard index={2} label="Transferts" value={formatNumber(sumOf("transfert"))} icon={LuArrowRightLeft} tone="blue" hint="unités transférées" />
-        <StatCard index={3} label="Mouvements" value={formatNumber(data.length)} icon={LuBoxes} />
-      </StatGrid>
-      <ChartCard title="Flux de stock" description={`Unités par ${trend.granularity}`}>
-        <TimeBarChart
-          data={trend.data}
-          formatter={(v) => `${formatNumber(v)} u.`}
-          series={[
-            { key: "entree", label: "Entrées", color: "var(--chart-1)" },
-            { key: "sortie", label: "Sorties", color: "var(--chart-2)" },
-            { key: "transfert", label: "Transferts", color: "var(--chart-3)" },
-          ]}
-        />
-      </ChartCard>
-      <Card>
-        <CardContent>
-          <DataTable
-            data={data}
-            columns={columns}
-            getRowId={(m) => m.id}
-            defaultSort={{ id: "date", desc: true }}
-            exportOptions={{ filename: "mouvements-stock", title: "Journal des mouvements de stock", subtitle: filters.describe() }}
+            )}
           />
         </CardContent>
       </Card>
