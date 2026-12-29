@@ -35,11 +35,11 @@ import { useAccess, useScopedData } from "@/hooks/use-access"
 import { PersonalHome } from "@/components/modules/home/personal-home"
 import { Progress } from "@/components/ui/progress"
 import { monthTarget } from "@/lib/targets"
-import type { Expense, Leave, Opportunity, Sale, Shop, ShopTarget } from "@/lib/types"
-import { daysOverdue, documentTotals, invoiceBalance, invoiceStatus as computeInvoiceStatus, itemsCost, pctChange } from "@/lib/calc"
+import type { Expense, Leave, Opportunity, Shop, ShopTarget } from "@/lib/types"
+import { daysOverdue, invoiceBalance, invoiceStatus as computeInvoiceStatus, itemsCost, pctChange, revenueDocs, type RevenueDoc } from "@/lib/calc"
 import { DATE_PRESETS, describeRange, inRange, previousRange, type DateRange } from "@/lib/date-range"
 import { formatDate, formatMoney, formatNumber, formatPercent, toISODate } from "@/lib/format"
-import { leaveType, saleStatus } from "@/lib/labels"
+import { leaveType } from "@/lib/labels"
 import { alertThreshold } from "@/lib/products"
 import { useStore } from "@/lib/store"
 
@@ -76,11 +76,12 @@ function Dashboard() {
   const today = toISODate(new Date())
 
   const m = React.useMemo(() => {
-    const valid = (s: (typeof sales)[number]) => s.status !== "annulee" && s.status !== "brouillon"
-    const cur = sales.filter((s) => valid(s) && inRange(s.date, range))
-    const before = prev ? sales.filter((s) => valid(s) && inRange(s.date, prev)) : []
-    const revenue = cur.reduce((a, s) => a + documentTotals(s.items).total, 0)
-    const revenuePrev = before.reduce((a, s) => a + documentTotals(s.items).total, 0)
+    // Chiffre d'affaires : point de vente + factures hors vente (proformas, factures directes)
+    const docs = revenueDocs(sales, invoices)
+    const cur = docs.filter((d) => inRange(d.date, range))
+    const before = prev ? docs.filter((d) => inRange(d.date, prev)) : []
+    const revenue = cur.reduce((a, d) => a + d.total, 0)
+    const revenuePrev = before.reduce((a, d) => a + d.total, 0)
     const cogs = cur.reduce((a, s) => a + itemsCost(s.items, (id) => productById.get(id)?.purchasePrice ?? 0), 0)
     const exp = expenses.filter((e) => e.status !== "rejetee" && e.category !== "achats" && inRange(e.date, range)).reduce((a, e) => a + e.amount, 0)
     const expPrev = prev ? expenses.filter((e) => e.status !== "rejetee" && e.category !== "achats" && inRange(e.date, prev)).reduce((a, e) => a + e.amount, 0) : 0
@@ -111,13 +112,13 @@ function Dashboard() {
 
   const trend = React.useMemo(() => {
     const exp = expenses.filter((e) => e.status !== "rejetee" && inRange(e.date, range))
-    const rows = [...m.cur.map((s) => ({ date: s.date, revenue: documentTotals(s.items).total, expense: 0 })), ...exp.map((e) => ({ date: e.date, revenue: 0, expense: e.amount }))]
+    const rows = [...m.cur.map((s) => ({ date: s.date, revenue: s.total, expense: 0 })), ...exp.map((e) => ({ date: e.date, revenue: 0, expense: e.amount }))]
     return bucketByPeriod(rows, (r) => r.date, { revenue: (r) => r.revenue, expense: (r) => r.expense }, range)
   }, [m.cur, expenses, range])
 
   const byShop = React.useMemo(() => {
     const map = new Map<string, number>()
-    m.cur.forEach((s) => map.set(s.boutiqueId, (map.get(s.boutiqueId) ?? 0) + documentTotals(s.items).total))
+    m.cur.forEach((s) => map.set(s.boutiqueId, (map.get(s.boutiqueId) ?? 0) + s.total))
     return [...map].map(([id, value]) => ({ label: shopName(id).replace("Boutique ", ""), value })).sort((a, b) => b.value - a.value)
   }, [m.cur, shopName])
 
@@ -134,7 +135,7 @@ function Dashboard() {
 
   const topClients = React.useMemo(() => {
     const map = new Map<string, number>()
-    m.cur.forEach((s) => s.clientId && map.set(s.clientId, (map.get(s.clientId) ?? 0) + documentTotals(s.items).total))
+    m.cur.forEach((s) => s.clientId && map.set(s.clientId, (map.get(s.clientId) ?? 0) + s.total))
     return [...map].map(([id, value]) => ({ label: clientName(id), value })).sort((a, b) => b.value - a.value).slice(0, 6)
   }, [m.cur, clientName])
   const todayAtt = attendance.filter((a) => a.date === today)
@@ -159,7 +160,7 @@ function Dashboard() {
                 subtitle: describeRange(range),
                 rows: [
                   ["Chiffre d'affaires", formatMoney(m.revenue)],
-                  ["Nombre de ventes", formatNumber(m.count)],
+                  ["Ventes et factures", formatNumber(m.count)],
                   ["Panier moyen", formatMoney(m.basket)],
                   ["Marge brute", formatMoney(m.margin)],
                   ["Dépenses d'exploitation", formatMoney(m.expenses)],
@@ -182,7 +183,7 @@ function Dashboard() {
       />
 
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <StatCard index={0} label="Chiffre d'affaires" value={formatMoney(m.revenue, { compact: true })} icon={LuCircleDollarSign} delta={m.revenueDelta} hint={m.revenueDelta === undefined ? `${m.count} ventes` : undefined} />
+        <StatCard index={0} label="Chiffre d'affaires" value={formatMoney(m.revenue, { compact: true })} icon={LuCircleDollarSign} delta={m.revenueDelta} hint={m.revenueDelta === undefined ? `${m.count} ventes et factures` : undefined} />
         <StatCard index={1} label="Encaissements" value={formatMoney(m.collected, { compact: true })} icon={LuWallet} tone="green" delta={m.collectedDelta} />
         {global ? (
           <>
@@ -191,7 +192,7 @@ function Dashboard() {
           </>
         ) : (
           <>
-            <StatCard index={2} label="Nombre de ventes" value={formatNumber(m.count)} icon={LuShoppingCart} tone="orange" hint={`panier ${formatMoney(m.basket, { compact: true })}`} />
+            <StatCard index={2} label="Ventes et factures" value={formatNumber(m.count)} icon={LuShoppingCart} tone="orange" hint={`panier ${formatMoney(m.basket, { compact: true })}`} />
             <StatCard index={3} label="Marge brute" value={formatMoney(m.margin, { compact: true })} icon={LuScale} tone="blue" />
           </>
         )}
@@ -241,8 +242,8 @@ function Dashboard() {
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         <Card className="xl:col-span-2">
           <CardHeader>
-            <CardTitle className="text-base">Dernières ventes</CardTitle>
-            <CardDescription>{m.count} vente(s) sur la période</CardDescription>
+            <CardTitle className="text-base">Dernières ventes et factures</CardTitle>
+            <CardDescription>{m.count} document(s) sur la période : point de vente et factures hors vente</CardDescription>
             <CardAction>
               <Button variant="ghost" size="sm" asChild>
                 <Link href="/ventes">Tout voir <LuArrowRight /></Link>
@@ -261,8 +262,8 @@ function Dashboard() {
                       <div className="truncate font-medium">{clientName(s.clientId)}</div>
                       <div className="truncate text-xs text-muted-foreground">{s.number} · {shopName(s.boutiqueId)} · {formatDate(s.date)}</div>
                     </div>
-                    <StatusBadge def={saleStatus[s.status]} className="hidden sm:inline-flex" />
-                    <span className="w-28 text-right font-medium tabular">{formatMoney(documentTotals(s.items).total, { compact: true })}</span>
+                    <StatusBadge def={s.kind === "vente" ? { label: "Point de vente", tone: "info" } : { label: "Facture", tone: "violet" }} className="hidden sm:inline-flex" />
+                    <span className="w-28 text-right font-medium tabular">{formatMoney(s.total, { compact: true })}</span>
                   </li>
                 ))}
               </ul>
@@ -275,7 +276,7 @@ function Dashboard() {
           </ChartCard>
         ) : shops.length > 0 ? (
           <ChartCard title="Objectif du mois" description={shops.map((s) => s.name).join(", ")}>
-            <MonthObjective shops={shops} targets={targets} sales={sales} />
+            <MonthObjective shops={shops} targets={targets} docs={revenueDocs(sales, invoices)} />
           </ChartCard>
         ) : (
           <ChartCard title="Mes meilleurs clients" description="CA de la période">
@@ -399,16 +400,16 @@ function Dashboard() {
   )
 }
 
-function MonthObjective({ shops, targets, sales }: { shops: Shop[]; targets: ShopTarget[]; sales: Sale[] }) {
+function MonthObjective({ shops, targets, docs }: { shops: Shop[]; targets: ShopTarget[]; docs: RevenueDoc[] }) {
   const period = toISODate(new Date()).slice(0, 7)
   const dayRatio = new Date().getDate() / new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0).getDate()
   return (
     <div className="flex flex-col gap-5">
       {shops.map((shop) => {
         const target = monthTarget(targets, shop, period)
-        const done = sales
-          .filter((s) => s.boutiqueId === shop.id && s.date.startsWith(period) && s.status !== "annulee" && s.status !== "brouillon")
-          .reduce((a, s) => a + documentTotals(s.items).total, 0)
+        const done = docs
+          .filter((d) => d.boutiqueId === shop.id && d.date.startsWith(period))
+          .reduce((a, d) => a + d.total, 0)
         const pct = target ? (done / target) * 100 : 0
         return (
           <div key={shop.id} className="flex flex-col gap-2">

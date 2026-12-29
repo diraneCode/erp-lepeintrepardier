@@ -360,6 +360,93 @@ export async function exportDocumentPDF(d: CommercialDocument) {
   doc.save(`${d.number}.pdf`)
 }
 
+/** Bon de livraison : quantités livrées (sans prix), reste à livrer et signatures */
+export interface DeliveryNoteDocument {
+  number: string
+  date: string
+  invoiceNumber: string
+  client: CommercialDocument["client"]
+  issuer?: string
+  receivedBy?: string
+  note?: string
+  lines: { description: string; ordered: number; before: number; delivered: number; remaining: number }[]
+}
+
+export async function exportDeliveryNotePDF(d: DeliveryNoteDocument) {
+  const { doc, autoTable, logo } = await createPdf("portrait")
+  const width = doc.internal.pageSize.getWidth()
+  if (logo) doc.addImage(logo, "JPEG", 14, 12, 45, 18)
+  doc.setFontSize(8)
+  doc.setTextColor(...MUTED)
+  ;[COMPANY.address, COMPANY.contact, COMPANY.legal].forEach((l, i) => doc.text(l, 14, 36 + i * 4))
+
+  doc.setFont("helvetica", "bold")
+  doc.setFontSize(18)
+  doc.setTextColor(...BRAND)
+  doc.text("BON DE LIVRAISON", width - 14, 20, { align: "right" })
+  doc.setFontSize(10)
+  doc.setTextColor(26, 24, 48)
+  doc.text(d.number, width - 14, 27, { align: "right" })
+  doc.setFont("helvetica", "normal")
+  doc.setFontSize(8.5)
+  doc.setTextColor(...MUTED)
+  doc.text(`Date : ${formatDate(d.date)}`, width - 14, 33, { align: "right" })
+  doc.text(`Facture : ${d.invoiceNumber}`, width - 14, 37.5, { align: "right" })
+
+  doc.setFillColor(246, 246, 249)
+  doc.roundedRect(width / 2 + 4, 50, width / 2 - 18, 30, 2, 2, "F")
+  doc.setFontSize(7.5)
+  doc.text("CLIENT", width / 2 + 9, 56)
+  doc.setFont("helvetica", "bold")
+  doc.setFontSize(10.5)
+  doc.setTextColor(26, 24, 48)
+  doc.text(d.client.name, width / 2 + 9, 62)
+  doc.setFont("helvetica", "normal")
+  doc.setFontSize(8.5)
+  doc.setTextColor(...MUTED)
+  ;[d.client.code, d.client.address, d.client.phone].filter(Boolean).forEach((l, i) => doc.text(String(l), width / 2 + 9, 67 + i * 4))
+  if (d.issuer) {
+    doc.text("Livré depuis", 14, 56)
+    doc.setTextColor(26, 24, 48)
+    doc.text(d.issuer, 14, 61)
+  }
+
+  autoTable(doc, {
+    startY: 88,
+    head: [["Désignation", "Qté facturée", "Déjà livré", "Livré ce jour", "Reste à livrer"]],
+    body: d.lines.map((l) => [l.description, formatNumber(l.ordered), formatNumber(l.before), formatNumber(l.delivered), formatNumber(l.remaining)]),
+    margin: { left: 14, right: 14 },
+    styles: { fontSize: 8.5, cellPadding: 2.4, lineColor: [231, 230, 238], lineWidth: 0.1, textColor: [26, 24, 48] },
+    headStyles: { fillColor: BRAND, textColor: 255 },
+    columnStyles: { 1: { halign: "right" }, 2: { halign: "right" }, 3: { halign: "right", fontStyle: "bold" }, 4: { halign: "right" } },
+  })
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let y = ((doc as any).lastAutoTable?.finalY ?? 120) + 10
+  if (d.note) {
+    doc.setFontSize(8.5)
+    doc.setTextColor(...MUTED)
+    const lines = doc.splitTextToSize(`Observations : ${d.note}`, width - 28)
+    doc.text(lines, 14, y)
+    y += lines.length * 4.5 + 6
+  }
+  const boxW = (width - 36) / 2
+  ;[["Livré par", ""], ["Reçu par", d.receivedBy ?? ""]].forEach(([label, name], i) => {
+    const x = 14 + i * (boxW + 8)
+    doc.setDrawColor(231, 230, 238)
+    doc.roundedRect(x, y, boxW, 30, 2, 2, "S")
+    doc.setFontSize(8)
+    doc.setTextColor(...MUTED)
+    doc.text(`${label} (nom, date et signature)`, x + 4, y + 6)
+    if (name) {
+      doc.setTextColor(26, 24, 48)
+      doc.text(name, x + 4, y + 12)
+    }
+  })
+  drawFooters(doc)
+  doc.save(`${d.number}.pdf`)
+}
+
 export interface PayslipDocument {
   period: string
   employee: { name: string; matricule: string; position: string; department: string; cnps: string; hireDate: string; bank: string }

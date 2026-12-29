@@ -1,6 +1,6 @@
 import { differenceInCalendarDays, eachDayOfInterval, isWeekend } from "date-fns"
 
-import type { Attendance, Invoice, InvoiceStatus, LineItem, Payslip } from "@/lib/types"
+import type { Attendance, Invoice, InvoiceStatus, LineItem, Payslip, Sale } from "@/lib/types"
 import { toDate, toISODate } from "@/lib/format"
 
 /* ---------- Lignes de document ---------- */
@@ -22,6 +22,33 @@ export function documentTotals(items: LineItem[]) {
     discount: Math.round(gross - total),
     total: Math.round(total),
   }
+}
+
+/**
+ * Documents qui font le chiffre d'affaires : ventes validées du point de vente et
+ * factures émises hors vente (proformas converties, factures directes). La facture
+ * d'une vente n'est pas recomptée : la vente porte déjà son montant.
+ */
+export type RevenueDoc = {
+  id: string
+  kind: "vente" | "facture"
+  number: string
+  date: string
+  boutiqueId: string
+  clientId: string | null
+  items: LineItem[]
+  total: number
+}
+
+export function revenueDocs(sales: Sale[], invoices: Invoice[]): RevenueDoc[] {
+  return [
+    ...sales
+      .filter((s) => s.status !== "brouillon" && s.status !== "annulee")
+      .map((s) => ({ id: s.id, kind: "vente" as const, number: s.number, date: s.date, boutiqueId: s.boutiqueId, clientId: s.clientId, items: s.items, total: documentTotals(s.items).total })),
+    ...invoices
+      .filter((i) => !i.saleId && i.status !== "brouillon" && i.status !== "annulee")
+      .map((i) => ({ id: i.id, kind: "facture" as const, number: i.number, date: i.date, boutiqueId: i.boutiqueId, clientId: i.clientId, items: i.items, total: documentTotals(i.items).total })),
+  ]
 }
 
 export function itemsCost(items: LineItem[], purchasePrice: (productId: string) => number) {

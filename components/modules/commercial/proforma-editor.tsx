@@ -47,10 +47,13 @@ export function ProformaEditor({
   control,
   setValue,
   error,
+  advancesLocked,
 }: {
   control: Control<ProformaForm>
   setValue: UseFormSetValue<ProformaForm>
   error?: string
+  /** Proforma facturée : ses avances sont devenues des règlements de la facture */
+  advancesLocked?: boolean
 }) {
   const { fields, append, remove } = useFieldArray({ control, name: "items" })
   const surfacesArray = useFieldArray({ control, name: "surfaces" })
@@ -59,7 +62,8 @@ export function ProformaEditor({
   const watchedItems = useWatch({ control, name: "items" }) as LineItem[] | undefined
   const items = React.useMemo(() => watchedItems ?? [], [watchedItems])
   const surfaces = (useWatch({ control, name: "surfaces" }) ?? []) as SurfaceRow[]
-  const { productById, productOptions } = useLookups(["productById", "productOptions"])
+  const { productById, productOptions, shopById } = useLookups(["productById", "productOptions", "shopById"])
+  const shops = React.useMemo(() => [...shopById.values()], [shopById])
 
   const projectSurface = surfaces.filter((s) => s.unit === "m²").reduce((s, r) => s + (Number.isFinite(r.quantity) ? r.quantity : 0), 0)
 
@@ -338,23 +342,24 @@ export function ProformaEditor({
         </Button>
       </div>
 
-      {/* Avances client : déduites du total pour le net à payer */}
-      <div className="flex flex-col gap-2">
+      {/* Avances client : déduites du total pour le net à payer, enregistrées en caisse et en comptabilité dès leur saisie */}
+      <fieldset disabled={advancesLocked} className="flex min-w-0 flex-col gap-2">
         <div className="flex items-center justify-between rounded-md bg-success px-3 py-1.5 text-xs font-semibold tracking-wide text-success-foreground uppercase">
           <span>Avances client</span>
           <span className="tabular">{formatMoney(paid.advances)}</span>
         </div>
         {advancesArray.fields.length > 0 && (
-          <div className="hidden grid-cols-[minmax(0,1fr)_150px_150px_130px_32px] gap-2 px-1 text-xs font-medium text-muted-foreground md:grid">
+          <div className="hidden grid-cols-[minmax(0,1fr)_140px_140px_160px_120px_32px] gap-2 px-1 text-xs font-medium text-muted-foreground md:grid">
             <span>Libellé</span>
             <span>Date</span>
             <span>Mode</span>
+            <span>Caisse</span>
             <span className="text-right">Montant</span>
             <span />
           </div>
         )}
         {advancesArray.fields.map((f, i) => (
-          <div key={f.id} className="grid grid-cols-2 items-start gap-2 rounded-lg border p-3 md:grid-cols-[minmax(0,1fr)_150px_150px_130px_32px] md:border-0 md:p-0">
+          <div key={f.id} className="grid grid-cols-2 items-start gap-2 rounded-lg border p-3 md:grid-cols-[minmax(0,1fr)_140px_140px_160px_120px_32px] md:border-0 md:p-0">
             <Controller control={control} name={`advances.${i}.label`} render={({ field, fieldState }) => <Input {...field} aria-label="Libellé" placeholder="Ex : Avance à la commande" aria-invalid={fieldState.invalid} className="col-span-2 md:col-span-1" />} />
             <Controller control={control} name={`advances.${i}.date`} render={({ field, fieldState }) => <Input type="date" {...field} aria-label="Date de l'avance" aria-invalid={fieldState.invalid} />} />
             <Controller
@@ -368,6 +373,23 @@ export function ProformaEditor({
                   </SelectContent>
                 </Select>
               )}
+            />
+            <Controller
+              control={control}
+              name={`advances.${i}.boutiqueId`}
+              render={({ field }) =>
+                (advances[i]?.method ?? "especes") === "especes" ? (
+                  <Select value={field.value ?? "auto"} onValueChange={(v) => field.onChange(v === "auto" ? undefined : v)}>
+                    <SelectTrigger aria-label="Caisse qui reçoit l'avance" className="w-full"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">Boutique du commercial</SelectItem>
+                      {shops.map((s) => <SelectItem key={s.id} value={s.id}>{s.name}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                ) : (
+                  <span className="self-center px-1 text-xs text-muted-foreground">Banque (hors caisse)</span>
+                )
+              }
             />
             <Controller
               control={control}
@@ -390,7 +412,12 @@ export function ProformaEditor({
         >
           <LuHandCoins /> Ajouter une avance
         </Button>
-      </div>
+        <p className="text-xs text-muted-foreground">
+          {advancesLocked
+            ? "Proforma facturée : ses avances sont reprises en règlements sur la facture. Enregistrez tout nouveau versement sur la facture."
+            : "Chaque avance est enregistrée dès la sauvegarde : en caisse si elle est payée en espèces, et en comptabilité (avances clients). Elle sera déduite de la facture."}
+        </p>
+      </fieldset>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
 

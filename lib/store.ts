@@ -11,7 +11,7 @@ import { queryClient } from "@/lib/query-client"
 import { getSupabase } from "@/lib/supabase/client"
 import { isSupabaseConfigured } from "@/lib/supabase/env"
 import { fromDb, toDb } from "@/lib/supabase/mapping"
-import type { AppNotification, CashMovement, Employee, Inventory, Followup, Invoice, Leave, Expense, Payment, Sale, StockMovement } from "@/lib/types"
+import type { AppNotification, CashMovement, DeliveryMode, DeliveryNote, Employee, Inventory, Followup, Invoice, Leave, Expense, Payment, Sale, StockMovement } from "@/lib/types"
 
 /* ---------- Types ---------- */
 
@@ -52,7 +52,10 @@ interface Actions {
   /** Supprime des factures avec leurs règlements, écritures et relances */
   deleteInvoices: (ids: string[]) => Promise<boolean>
   recordPayment: (payment: Payment) => Promise<boolean>
-  convertQuoteToInvoice: (quoteId: string, boutiqueId?: string) => Promise<Invoice | null>
+  convertQuoteToInvoice: (quoteId: string, boutiqueId?: string, deliveryMode?: DeliveryMode) => Promise<Invoice | null>
+  /** Bon de livraison d'une facture « livraisons » : sort ses quantités du stock */
+  createDelivery: (delivery: { invoiceId: string; date: string; items: { productId: string; quantity: number }[]; receivedBy?: string; note?: string }) => Promise<DeliveryNote | null>
+  deleteDelivery: (id: string) => Promise<boolean>
   createStockMovement: (movement: StockMovement) => Promise<boolean>
   /** Plusieurs produits en une seule opération : tout est enregistré, ou rien */
   createStockMovements: (movements: StockMovement[]) => Promise<boolean>
@@ -154,6 +157,7 @@ const TABLES: Record<CollectionKey, string> = {
   cashMovements: "cash_movements",
   inventories: "inventories",
   inventoryLines: "inventory_lines",
+  deliveryNotes: "delivery_notes",
 }
 
 /** Tri par défaut (les plus récents d'abord) pour un affichage cohérent. */
@@ -171,6 +175,7 @@ const ORDER: Partial<Record<CollectionKey, string>> = {
   activity: "date",
   cashMovements: "date",
   inventories: "date",
+  deliveryNotes: "date",
   clients: "created_at",
   prospects: "created_at",
   followups: "due_date",
@@ -182,6 +187,8 @@ const ORDER: Partial<Record<CollectionKey, string>> = {
 /** Tables modifiées en cascade par les déclencheurs SQL. */
 const DEPENDENTS: Partial<Record<CollectionKey, CollectionKey[]>> = {
   invoices: ["journalEntries", "stockMovements", "stockLevels"],
+  // Avances de proforma : caisse et écritures à leur réception
+  quotes: ["cashMovements", "journalEntries"],
   payments: ["invoices", "journalEntries", "cashMovements"],
   stockMovements: ["stockLevels"],
   expenses: ["journalEntries", "cashMovements"],
@@ -558,8 +565,24 @@ const rawActions: Actions = {
     return ok
   },
 
-  convertQuoteToInvoice: async (quoteId, boutiqueId) => {
-    const { data, error } = await getSupabase().rpc("convert_quote_to_invoice", { p_quote_id: quoteId, p_boutique: boutiqueId ?? null })
+  createDelivery: async (delivery) => {
+    const { data, error } = await getSupabase().rpc("create_delivery", { p: delivery })
+    refresh("deliveryNotes", "stockLevels", "stockMovements")
+    if (error) {
+      fail(error)
+      return null
+    }
+    return fromDb<DeliveryNote>(data as Record<string, unknown>)
+  },
+
+  deleteDelivery: async (id) => {
+    const { error } = await getSupabase().rpc("delete_delivery", { p_id: id })
+    refresh("deliveryNotes", "stockLevels", "stockMovements")
+    return error ? fail(error) : true
+  },
+
+  convertQuoteToInvoice: async (quoteId, boutiqueId, deliveryMode) => {
+    const { data, error } = await getSupabase().rpc("convert_quote_to_invoice", { p_quote_id: quoteId, p_boutique: boutiqueId ?? null, p_delivery_mode: deliveryMode ?? "immediate" })
     // Avances reprises en règlements : caisse et écritures changent aussi
     refresh("quotes", "invoices", "payments", "stockLevels", "stockMovements", "cashMovements", "journalEntries")
     if (error) {
@@ -718,6 +741,7 @@ const FALLBACK: Partial<Record<keyof Actions, unknown>> = {
   createInventory: null,
   validateInventory: -1,
   convertQuoteToInvoice: null,
+  createDelivery: null,
   generateFollowups: -1,
   generatePayslips: -1,
   logout: undefined,

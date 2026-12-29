@@ -33,6 +33,7 @@ const advanceSchema = z.object({
   date: z.string().min(1, "Date requise"),
   amount: z.number({ error: "Montant requis" }).positive("Doit être positif"),
   method: z.enum(["especes", "mobile_money", "carte", "virement", "cheque"]).optional(),
+  boutiqueId: z.string().optional(),
 })
 
 const schema = z
@@ -142,6 +143,7 @@ function QuoteFormDialogContent({
           control={form.control as unknown as Control<ProformaForm>}
           setValue={form.setValue as unknown as UseFormSetValue<ProformaForm>}
           error={itemsError}
+          advancesLocked={!!quote?.invoiceId}
         />
         <FormGrid>
           <TextareaField control={form.control} name="notes" label="Conditions / notes" rows={3} placeholder="Délais, conditions de paiement…" />

@@ -94,6 +94,7 @@ begin
       when 'employee' then 'LPP-' || lpad(v_n::text, 4, '0')
       when 'cash' then 'CAI-' || v_year || '-' || lpad(v_n::text, 5, '0')
       when 'inventory' then 'INV-' || v_year || '-' || lpad(v_n::text, 4, '0')
+      when 'delivery' then 'BL-' || v_year || '-' || lpad(v_n::text, 5, '0')
     end;
     execute format('select exists (select 1 from %I.%I where %I = $1)', tg_table_schema, tg_table_name, v_col)
       into v_dup using v_candidate;
@@ -273,6 +274,11 @@ begin
     new.stock_moved := false;
     if new.sale_id is not null then return new; end if;
   end if;
+  -- Facture livrée en plusieurs fois : ce sont ses bons de livraison qui sortent le stock
+  if new.delivery_mode = 'livraisons' then
+    new.stock_moved := false;
+    return new;
+  end if;
   v_moves := new.status not in ('brouillon', 'annulee');
   perform app.move_invoice_stock(
     new.number,
@@ -379,6 +385,17 @@ begin
   update public.invoices
     set amount_paid = v_paid, status = case when v_paid >= v_total then 'payee' else 'partielle' end
     where id = inv.id;
+  -- Avance de proforma reprise : l'argent est déjà en caisse et au 4191, qui solde le client
+  if new.from_advance then
+    if current_setting('app.converting_quote', true) is distinct from 'on' then
+      raise exception 'Seule la facturation d''une proforma reprend ses avances' using errcode = 'P0001';
+    end if;
+    perform app.add_journal(new.date, 'OD', 'Règlement ' || inv.number, new.reference, jsonb_build_array(
+      jsonb_build_object('account', '4191', 'label', 'Avance client reprise', 'debit', new.amount, 'credit', 0),
+      jsonb_build_object('account', '411', 'label', 'Client — ' || inv.number, 'debit', 0, 'credit', new.amount)
+    ));
+    return new;
+  end if;
   perform app.add_journal(new.date, case when new.method = 'especes' then 'CA' else 'BQ' end,
     'Règlement ' || inv.number, new.reference, jsonb_build_array(
       jsonb_build_object('account', app.treasury_account(new.method), 'label', 'Encaissement client', 'debit', new.amount, 'credit', 0),
@@ -895,12 +912,13 @@ begin
 end;
 $$;
 
--- Proforma acceptée → facture
--- Proforma → facture. La facture reprend toutes les lignes (remises comprises) et sort
--- ses produits du stock de la boutique choisie. Chaque avance de la proforma devient un
--- règlement de la facture (à sa date, avec son mode de paiement : caisse et écritures suivent).
+-- Proforma → facture. La facture reprend toutes les lignes (remises comprises), dans la
+-- boutique choisie. Livraison immédiate : ses produits sortent du stock à l'émission ;
+-- livraisons : ses bons de livraison les sortiront au fil du chantier.
+-- Les avances de la proforma, déjà en caisse et au 4191, deviennent des règlements de la facture.
 drop function if exists public.convert_quote_to_invoice(text);
-create or replace function public.convert_quote_to_invoice(p_quote_id text, p_boutique text default null)
+drop function if exists public.convert_quote_to_invoice(text, text);
+create or replace function public.convert_quote_to_invoice(p_quote_id text, p_boutique text default null, p_delivery_mode text default 'immediate')
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_quote public.quotes;
@@ -908,7 +926,6 @@ declare
   v_invoice public.invoices;
   v_shop text;
   v_adv jsonb;
-  v_method text;
 begin
   select * into v_quote from public.quotes where id = p_quote_id for update;
   if not found then raise exception 'Proforma introuvable' using errcode = 'P0002'; end if;
@@ -918,6 +935,9 @@ begin
   if v_quote.invoice_id is not null then
     raise exception 'Cette proforma a déjà été facturée' using errcode = 'P0001';
   end if;
+  if coalesce(p_delivery_mode, 'immediate') not in ('immediate', 'livraisons') then
+    raise exception 'Mode de livraison invalide' using errcode = 'P0001';
+  end if;
   select * into v_client from public.clients where id = v_quote.client_id;
   -- Boutique choisie, sinon celle de l'utilisateur, sinon la première
   select s.id into v_shop from public.shops s where s.id = p_boutique;
@@ -926,21 +946,22 @@ begin
   end if;
   if v_shop is null then select s.id into v_shop from public.shops s where s.id = app.my_location(); end if;
   if v_shop is null then select s.id into v_shop from public.shops s order by s.code limit 1; end if;
-  insert into public.invoices (number, client_id, boutique_id, date, due_date, items, status, amount_paid, quote_id)
+  insert into public.invoices (number, client_id, boutique_id, date, due_date, items, status, amount_paid, quote_id, delivery_mode)
   values ('', v_quote.client_id, v_shop, current_date,
           current_date + case when v_client.type = 'entreprise' then 30 else 7 end,
-          v_quote.items, 'emise', 0, v_quote.id)
+          v_quote.items, 'emise', 0, v_quote.id, coalesce(p_delivery_mode, 'immediate'))
   returning * into v_invoice;
-  -- Avances déjà versées par le client → règlements de la facture
+  -- Avances déjà reçues (caisse et 4191 à leur date) → règlements de la facture
+  perform set_config('app.converting_quote', 'on', true);
   for v_adv in select * from jsonb_array_elements(coalesce(v_quote.advances, '[]'::jsonb)) loop
     if coalesce((v_adv ->> 'amount')::numeric, 0) > 0 then
-      v_method := coalesce(nullif(v_adv ->> 'method', ''), 'especes');
-      if v_method not in ('especes', 'mobile_money', 'carte', 'virement', 'cheque') then v_method := 'especes'; end if;
-      insert into public.payments (invoice_id, date, amount, method, reference)
-      values (v_invoice.id, coalesce((v_adv ->> 'date')::date, current_date), (v_adv ->> 'amount')::numeric, v_method,
-              'Avance proforma ' || v_quote.number || coalesce(' — ' || nullif(trim(v_adv ->> 'label'), ''), ''));
+      insert into public.payments (invoice_id, date, amount, method, reference, from_advance)
+      values (v_invoice.id, coalesce((v_adv ->> 'date')::date, current_date), (v_adv ->> 'amount')::numeric,
+              app.advance_method(v_adv ->> 'method'),
+              'Avance proforma ' || v_quote.number || coalesce(' — ' || nullif(trim(v_adv ->> 'label'), ''), ''), true);
     end if;
   end loop;
+  perform set_config('app.converting_quote', 'off', true);
   select * into v_invoice from public.invoices where id = v_invoice.id;
   update public.quotes set status = 'accepte', invoice_id = v_invoice.id where id = v_quote.id;
   perform app.log('Facturation', 'Devis', 'Proforma ' || v_quote.number || ' → ' || v_invoice.number);
@@ -1116,7 +1137,7 @@ create or replace function app.before_cash_movement() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare v_balance numeric;
 begin
-  new.direction := case when new.kind in ('vente', 'encaissement', 'apport', 'autre_entree') then 'entree' else 'sortie' end;
+  new.direction := case when new.kind in ('vente', 'encaissement', 'avance', 'apport', 'autre_entree') then 'entree' else 'sortie' end;
   if (select auth.uid()) is null then return new; end if;
   new.user_id := coalesce(app.my_employee_id(), new.user_id);
   if new.kind = 'versement_banque' then
@@ -1246,6 +1267,7 @@ begin
   if v_old.kind not in ('apport', 'autre_entree', 'versement_banque', 'autre_sortie') then
     raise exception '%', case v_old.kind
       when 'depense' then 'Modifiez la dépense ' || coalesce(v_old.reference, '') || ' : la caisse suivra'
+      when 'avance' then 'Cette avance vient de la proforma ' || coalesce(v_old.reference, '') || ' : modifiez-la sur la proforma'
       else 'Cette opération vient d''une vente ou d''un règlement : modifiez le document d''origine' end using errcode = 'P0001';
   end if;
   v_new := v_old;
@@ -1302,6 +1324,9 @@ begin
   if v_old.kind = 'depense' and v_old.expense_id is not null then
     perform public.delete_expense(v_old.expense_id);
     return;
+  end if;
+  if v_old.kind = 'avance' then
+    raise exception 'Cette avance vient de la proforma % : retirez-la de la proforma', coalesce(v_old.reference, '') using errcode = 'P0001';
   end if;
   if v_old.kind not in ('apport', 'autre_entree', 'versement_banque', 'autre_sortie', 'depense') then
     raise exception 'Cette opération vient d''une vente ou d''un règlement : annulez ou modifiez le document d''origine' using errcode = 'P0001';
@@ -1613,6 +1638,9 @@ begin
     due_date = coalesce((p ->> 'dueDate')::date, due_date),
     items = coalesce(p -> 'items', items),
     notes = nullif(p ->> 'notes', ''),
+    -- Mode de livraison : choisi tant que la facture est en brouillon
+    delivery_mode = case when v_old.status = 'brouillon' and v_old.sale_id is null
+                         then coalesce(p ->> 'deliveryMode', delivery_mode) else delivery_mode end,
     status = v_status
   where id = p_id
   returning * into v_new;
@@ -1766,6 +1794,261 @@ end;
 $$;
 
 -- -----------------------------------------------------------------------------
+-- Avances de proforma : enregistrées dès leur réception.
+-- Chaque avance passe en écriture (trésorerie / 4191 avances clients) et, en espèces,
+-- entre dans la caisse choisie. À la facturation, elle devient un règlement de la facture
+-- qui solde le 4191 contre le 411 sans toucher à nouveau la caisse.
+-- -----------------------------------------------------------------------------
+create or replace function app.advance_method(p_method text) returns text
+language sql immutable set search_path = '' as $$
+  select case when p_method in ('especes', 'mobile_money', 'carte', 'virement', 'cheque') then p_method else 'especes' end
+$$;
+
+-- Caisse d'une avance : celle choisie, sinon la boutique du commercial, sinon la première
+create or replace function app.advance_shop(p_owner text, p_shop text) returns text
+language sql stable security definer set search_path = '' as $$
+  select coalesce(
+    (select s.id from public.shops s where s.id = p_shop),
+    (select s.id from public.shops s join public.employees e on e.location_id = s.id where e.id = p_owner),
+    (select s.id from public.shops s order by s.code limit 1))
+$$;
+
+create or replace function app.clear_quote_advances(p_quote_id text, p_number text) returns void
+language sql volatile security definer set search_path = '' as $$
+  delete from public.cash_movements where quote_id = p_quote_id and kind = 'avance';
+  delete from public.journal_entries where journal in ('CA', 'BQ') and reference = p_number and label = 'Avance proforma ' || p_number;
+$$;
+
+create or replace function app.post_quote_advances(q public.quotes) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_adv jsonb;
+  v_amount numeric;
+  v_method text;
+  v_date date;
+  v_label text;
+  v_client text;
+begin
+  select c.name into v_client from public.clients c where c.id = q.client_id;
+  for v_adv in select * from jsonb_array_elements(coalesce(q.advances, '[]'::jsonb)) loop
+    v_amount := coalesce((v_adv ->> 'amount')::numeric, 0);
+    continue when v_amount <= 0;
+    v_method := app.advance_method(v_adv ->> 'method');
+    v_date := coalesce((v_adv ->> 'date')::date, q.date);
+    v_label := coalesce(nullif(trim(v_adv ->> 'label'), ''), 'Avance client');
+    perform app.add_journal(v_date, case when v_method = 'especes' then 'CA' else 'BQ' end, 'Avance proforma ' || q.number, q.number,
+      jsonb_build_array(
+        jsonb_build_object('account', app.treasury_account(v_method), 'label', v_label, 'debit', v_amount, 'credit', 0),
+        jsonb_build_object('account', '4191', 'label', 'Avance client — ' || coalesce(v_client, q.number), 'debit', 0, 'credit', v_amount)));
+    if v_method = 'especes' then
+      insert into public.cash_movements (number, date, location_id, direction, kind, amount, label, reference, client_name, quote_id)
+      values ('', v_date, app.advance_shop(q.owner_id, v_adv ->> 'boutiqueId'), 'entree', 'avance', v_amount,
+              'Avance proforma ' || q.number || ' — ' || v_label, q.number, v_client, q.id);
+    end if;
+  end loop;
+end;
+$$;
+
+-- Une proforma facturée garde ses avances : elles sont devenues des règlements de la facture
+create or replace function app.guard_quote_advances() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if old.invoice_id is not null and new.advances is distinct from old.advances then
+    raise exception 'Les avances de la proforma % sont déjà reprises sur sa facture : enregistrez tout nouveau versement comme règlement de la facture',
+      old.number using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists quote_advances_guard on public.quotes;
+create trigger quote_advances_guard before update of advances on public.quotes
+  for each row execute function app.guard_quote_advances();
+
+-- Avances saisies, modifiées ou retirées → caisse et écritures refaites
+create or replace function app.on_quote_advances() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if (select auth.uid()) is null then return coalesce(new, old); end if;
+  if tg_op = 'DELETE' then
+    -- Proforma non facturée supprimée : ses avances sortent de la caisse et des écritures
+    if old.invoice_id is null then perform app.clear_quote_advances(old.id, old.number); end if;
+    return old;
+  end if;
+  if new.invoice_id is not null then return new; end if;
+  if tg_op = 'UPDATE' then
+    if new.advances is not distinct from old.advances and new.number = old.number and new.client_id = old.client_id then
+      return new;
+    end if;
+    perform app.clear_quote_advances(old.id, old.number);
+  end if;
+  perform app.post_quote_advances(new);
+  return new;
+end;
+$$;
+drop trigger if exists quote_advances on public.quotes;
+create trigger quote_advances after insert or update of advances, number, client_id on public.quotes
+  for each row execute function app.on_quote_advances();
+-- Avant suppression : la caisse est retrouvée par son lien à la proforma (remis à vide ensuite)
+drop trigger if exists quote_advances_deleted on public.quotes;
+create trigger quote_advances_deleted before delete on public.quotes
+  for each row execute function app.on_quote_advances();
+
+-- -----------------------------------------------------------------------------
+-- Bons de livraison. Une facture « livraisons » ne sort rien du stock à l'émission :
+-- chaque bon sort ses quantités (au plus le reste à livrer) du stock de la boutique
+-- de la facture, à sa date. Supprimer un bon rend le stock.
+-- -----------------------------------------------------------------------------
+drop trigger if exists number_delivery_notes on public.delivery_notes;
+create trigger number_delivery_notes before insert on public.delivery_notes
+  for each row execute function app.assign_number('delivery', 'number');
+
+-- Quantités déjà livrées d'une facture, par produit
+create or replace function app.delivered_quantities(p_invoice text)
+returns table (product_id text, quantity integer)
+language sql stable security definer set search_path = '' as $$
+  select i ->> 'productId', sum((i ->> 'quantity')::numeric)::integer
+  from public.delivery_notes d, jsonb_array_elements(d.items) i
+  where d.invoice_id = p_invoice
+  group by 1
+$$;
+
+-- Une facture déjà livrée (même en partie) garde sa boutique, n'est pas annulée,
+-- et ses quantités ne descendent pas sous ce qui est livré.
+create or replace function app.guard_invoice_delivery() returns trigger
+language plpgsql security definer set search_path = '' as $$
+declare r record;
+begin
+  if new.delivery_mode is distinct from old.delivery_mode and old.status <> 'brouillon' then
+    raise exception 'Le mode de livraison de la facture % ne change plus après son émission', old.number using errcode = 'P0001';
+  end if;
+  if new.sale_id is not null and new.delivery_mode = 'livraisons' then
+    raise exception 'La facture d''une vente est livrée par la vente' using errcode = 'P0001';
+  end if;
+  if not exists (select 1 from public.delivery_notes d where d.invoice_id = old.id) then return new; end if;
+  if new.status = 'annulee' and old.status <> 'annulee' then
+    raise exception 'La facture % a des bons de livraison : supprimez-les avant de l''annuler', old.number using errcode = 'P0001';
+  end if;
+  if new.boutique_id <> old.boutique_id then
+    raise exception 'La facture % est déjà livrée depuis sa boutique : sa boutique ne change plus', old.number using errcode = 'P0001';
+  end if;
+  for r in
+    select d.product_id, d.quantity as delivered, coalesce(n.quantity, 0) as ordered, p.name
+    from app.delivered_quantities(old.id) d
+    left join app.invoice_stock_lines(new.items) n on n.product_id = d.product_id
+    left join public.products p on p.id = d.product_id
+    where coalesce(n.quantity, 0) < d.quantity
+    limit 1
+  loop
+    raise exception '% : % déjà livré(s), la facture ne peut pas en prévoir moins', coalesce(r.name, r.product_id), r.delivered using errcode = 'P0001';
+  end loop;
+  return new;
+end;
+$$;
+drop trigger if exists invoice_delivery_guard on public.invoices;
+create trigger invoice_delivery_guard before update on public.invoices
+  for each row execute function app.guard_invoice_delivery();
+
+create or replace function app.guard_invoice_delivery_delete() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if exists (select 1 from public.delivery_notes d where d.invoice_id = old.id) then
+    raise exception 'La facture % a des bons de livraison : supprimez-les avant de supprimer la facture', old.number using errcode = 'P0001';
+  end if;
+  return old;
+end;
+$$;
+drop trigger if exists invoice_delivery_delete on public.invoices;
+create trigger invoice_delivery_delete before delete on public.invoices
+  for each row execute function app.guard_invoice_delivery_delete();
+
+-- Nouveau bon de livraison : { invoiceId, date, items: [{ productId, quantity }], receivedBy, note }
+create or replace function public.create_delivery(p jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_inv public.invoices;
+  v_note public.delivery_notes;
+  v_items jsonb;
+  v_date date := coalesce((p ->> 'date')::date, (now() at time zone 'Africa/Douala')::date);
+  r record;
+begin
+  select * into v_inv from public.invoices where id = p ->> 'invoiceId' for update;
+  if not found then raise exception 'Facture introuvable' using errcode = 'P0002'; end if;
+  if not app.can_bill(v_inv.boutique_id) then
+    raise exception 'Accès refusé : vous ne pouvez pas livrer cette facture' using errcode = '42501';
+  end if;
+  if v_inv.delivery_mode <> 'livraisons' then
+    raise exception 'La facture % sort ses produits du stock à l''émission : elle n''a pas de bon de livraison', v_inv.number using errcode = 'P0001';
+  end if;
+  if v_inv.sale_id is not null then
+    raise exception 'La facture % est livrée par sa vente', v_inv.number using errcode = 'P0001';
+  end if;
+  if v_inv.status = 'brouillon' then
+    raise exception 'Émettez la facture % avant de la livrer', v_inv.number using errcode = 'P0001';
+  end if;
+  if v_inv.status = 'annulee' then
+    raise exception 'La facture % est annulée', v_inv.number using errcode = 'P0001';
+  end if;
+  if v_date < v_inv.date then
+    raise exception 'La livraison ne peut pas précéder la facture (%)', to_char(v_inv.date, 'DD/MM/YYYY') using errcode = 'P0001';
+  end if;
+  select coalesce(jsonb_agg(jsonb_build_object('productId', x.product_id, 'quantity', x.quantity) order by x.product_id), '[]'::jsonb)
+  into v_items
+  from (select i ->> 'productId' as product_id, sum((i ->> 'quantity')::numeric)::integer as quantity
+        from jsonb_array_elements(coalesce(p -> 'items', '[]'::jsonb)) i
+        where coalesce(i ->> 'productId', '') <> '' and coalesce((i ->> 'quantity')::numeric, 0) > 0
+        group by 1) x;
+  if v_items = '[]'::jsonb then
+    raise exception 'Indiquez au moins une quantité à livrer' using errcode = 'P0001';
+  end if;
+  for r in
+    select (i ->> 'productId') as product_id, (i ->> 'quantity')::integer as quantity,
+           coalesce(f.quantity, 0) - coalesce(d.quantity, 0) as remaining, pr.name
+    from jsonb_array_elements(v_items) i
+    left join app.invoice_stock_lines(v_inv.items) f on f.product_id = i ->> 'productId'
+    left join app.delivered_quantities(v_inv.id) d on d.product_id = i ->> 'productId'
+    left join public.products pr on pr.id = i ->> 'productId'
+  loop
+    if r.quantity > r.remaining then
+      raise exception '% : reste % à livrer sur la facture', coalesce(r.name, r.product_id), greatest(r.remaining, 0) using errcode = 'P0001';
+    end if;
+  end loop;
+
+  insert into public.delivery_notes (number, invoice_id, date, location_id, items, received_by, note, user_id)
+  values ('', v_inv.id, v_date, v_inv.boutique_id, v_items, nullif(trim(p ->> 'receivedBy'), ''), nullif(trim(p ->> 'note'), ''),
+          app.my_employee_id())
+  returning * into v_note;
+  insert into public.stock_movements (product_id, type, quantity, from_location_id, reason, reference, date)
+  select i ->> 'productId', 'sortie', (i ->> 'quantity')::integer, v_inv.boutique_id, 'Livraison ' || v_note.number, v_inv.number, app.at_date(v_date)
+  from jsonb_array_elements(v_items) i;
+  perform app.log('Livraison', 'Facturation', v_note.number || ' — facture ' || v_inv.number);
+  return to_jsonb(v_note);
+end;
+$$;
+
+-- Bon de livraison supprimé : ses quantités reviennent en stock (date du jour)
+create or replace function public.delete_delivery(p_id text)
+returns void language plpgsql security definer set search_path = '' as $$
+declare
+  v_note public.delivery_notes;
+  v_inv public.invoices;
+begin
+  select * into v_note from public.delivery_notes where id = p_id for update;
+  if not found then raise exception 'Bon de livraison introuvable' using errcode = 'P0002'; end if;
+  select * into v_inv from public.invoices where id = v_note.invoice_id for update;
+  if not app.can_bill(v_inv.boutique_id) then
+    raise exception 'Accès refusé : vous ne pouvez pas modifier les livraisons de cette facture' using errcode = '42501';
+  end if;
+  insert into public.stock_movements (product_id, type, quantity, to_location_id, reason, reference, date)
+  select i ->> 'productId', 'entree', (i ->> 'quantity')::integer, v_note.location_id, 'Annulation livraison ' || v_note.number, v_inv.number,
+         app.at_date(null)
+  from jsonb_array_elements(v_note.items) i
+  where exists (select 1 from public.products pr where pr.id = i ->> 'productId');
+  delete from public.delivery_notes where id = p_id;
+  perform app.log('Suppression', 'Facturation', v_note.number || ' — facture ' || v_inv.number);
+end;
+$$;
+
+-- -----------------------------------------------------------------------------
 -- Droits d'exécution
 -- -----------------------------------------------------------------------------
 revoke all on all functions in schema app from public, anon, authenticated;
@@ -1773,14 +2056,16 @@ grant usage on schema app to authenticated;
 grant execute on function app.my_employee_id(), app.my_role(), app.my_location(), app.is_admin() to authenticated;
 
 revoke all on function public.employee_directory(), public.create_sale(jsonb, boolean), public.cancel_sale(text), public.update_sale(text, jsonb),
-  public.convert_quote_to_invoice(text, text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
+  public.convert_quote_to_invoice(text, text, text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
   public.generate_followups(), public.generate_payslips(text), public.mark_notifications_read(text[]), public.nav_counters(), public.cash_expense(jsonb),
   public.update_cash_movement(text, jsonb), public.delete_cash_movement(text), public.update_expense(text, jsonb), public.delete_expense(text),
   public.create_inventory(jsonb), public.save_inventory_counts(text, jsonb), public.validate_inventory(text), public.cancel_inventory(text),
-  public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text) from public, anon;
+  public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text),
+  public.create_delivery(jsonb), public.delete_delivery(text) from public, anon;
 grant execute on function public.employee_directory(), public.create_sale(jsonb, boolean), public.cancel_sale(text), public.update_sale(text, jsonb),
-  public.convert_quote_to_invoice(text, text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
+  public.convert_quote_to_invoice(text, text, text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
   public.generate_followups(), public.generate_payslips(text), public.mark_notifications_read(text[]), public.nav_counters(), public.cash_expense(jsonb),
   public.update_cash_movement(text, jsonb), public.delete_cash_movement(text), public.update_expense(text, jsonb), public.delete_expense(text),
   public.create_inventory(jsonb), public.save_inventory_counts(text, jsonb), public.validate_inventory(text), public.cancel_inventory(text),
-  public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text) to authenticated;
+  public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text),
+  public.create_delivery(jsonb), public.delete_delivery(text) to authenticated;

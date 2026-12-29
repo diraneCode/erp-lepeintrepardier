@@ -169,6 +169,8 @@ export interface Advance {
   amount: number
   /** Mode de paiement de l'avance (espèces par défaut) */
   method?: Exclude<PaymentMethod, "credit">
+  /** Caisse qui reçoit une avance en espèces (boutique du commercial par défaut) */
+  boutiqueId?: ID
 }
 
 /* ---------- Ventes & facturation ---------- */
@@ -209,6 +211,24 @@ export interface Invoice {
   notes?: string
   /** Facture hors vente dont les produits sont sortis du stock (renseigné par la base) */
   stockMoved?: boolean
+  /** immediate : le stock sort à l'émission ; livraisons : à chaque bon de livraison (chantier) */
+  deliveryMode?: DeliveryMode
+}
+
+export type DeliveryMode = "immediate" | "livraisons"
+
+/** Bon de livraison d'une facture : sort ses quantités du stock de la boutique de la facture. */
+export interface DeliveryNote {
+  id: ID
+  number: string
+  invoiceId: ID
+  date: string
+  createdAt?: string
+  locationId: ID
+  items: { productId: ID; quantity: number }[]
+  receivedBy?: string
+  note?: string
+  userId?: ID
 }
 
 export interface Payment {
@@ -218,6 +238,8 @@ export interface Payment {
   amount: number
   method: PaymentMethod
   reference: string
+  /** Règlement repris d'une avance de proforma (déjà entrée en caisse à sa réception) */
+  fromAdvance?: boolean
 }
 
 /* ---------- Produits, stock, magasins, boutiques ---------- */
@@ -612,7 +634,7 @@ export interface Expense {
 
 /* ---------- Caisse ---------- */
 
-export type CashKind = "vente" | "encaissement" | "apport" | "autre_entree" | "depense" | "versement_banque" | "annulation" | "autre_sortie"
+export type CashKind = "vente" | "encaissement" | "avance" | "apport" | "autre_entree" | "depense" | "versement_banque" | "annulation" | "autre_sortie"
 export type DepositMode = "especes" | "cheque" | "mobile_money"
 
 /** Ligne du brouillard de caisse (entrée ou sortie d'espèces d'un site). */
@@ -637,6 +659,7 @@ export interface CashMovement {
   depositMode?: DepositMode
   slipNumber?: string
   depositor?: string
+  quoteId?: ID
   saleId?: ID
   paymentId?: ID
   expenseId?: ID

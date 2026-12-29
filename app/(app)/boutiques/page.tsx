@@ -26,7 +26,7 @@ import { useModuleAccess, useScopedData } from "@/hooks/use-access"
 import { useFilters, type FilterConfig } from "@/hooks/use-filters"
 import { useLookups } from "@/hooks/use-lookups"
 import { useTransientState } from "@/hooks/use-transient-state"
-import { documentTotals, itemsCost } from "@/lib/calc"
+import { itemsCost, revenueDocs } from "@/lib/calc"
 import { inRange } from "@/lib/date-range"
 import { formatMoney, formatNumber, formatPercent } from "@/lib/format"
 import { CITIES } from "@/lib/labels"
@@ -107,6 +107,7 @@ export default function ShopsPage() {
 function PerformanceTab({ onEdit, onTargets, canDelete }: { onEdit?: (s: Shop) => void; onTargets?: (shopId: string) => void; canDelete: boolean }) {
   const { shops } = useScopedData(["shops"])
   const sales = useStore((s) => s.sales)
+  const invoices = useStore((s) => s.invoices)
   const employees = useStore((s) => s.employees)
   const levels = useStore((s) => s.stockLevels)
   const targets = useStore((s) => s.shopTargets)
@@ -133,15 +134,16 @@ function PerformanceTab({ onEdit, onTargets, canDelete }: { onEdit?: (s: Shop) =
   const period = filters.state.date
 
   const periodSales = React.useMemo(
-    () => sales.filter((s) => s.status !== "annulee" && s.status !== "brouillon" && inRange(s.date, period ?? undefined)),
-    [sales, period]
+    // Ventes du point de vente et factures hors vente de la boutique
+    () => revenueDocs(sales, invoices).filter((d) => inRange(d.date, period ?? undefined)),
+    [sales, invoices, period]
   )
 
   const data = React.useMemo(
     () =>
       filters.filtered.map((shop) => {
         const own = periodSales.filter((s) => s.boutiqueId === shop.id)
-        const revenue = own.reduce((s, x) => s + documentTotals(x.items).total, 0)
+        const revenue = own.reduce((s, x) => s + x.total, 0)
         const cost = own.reduce((s, x) => s + itemsCost(x.items, (id) => productById.get(id)?.purchasePrice ?? 0), 0)
         const target = targetForRange(targets, shop, period)
         const stock = levels.filter((l) => l.locationId === shop.id)
@@ -171,7 +173,7 @@ function PerformanceTab({ onEdit, onTargets, canDelete }: { onEdit?: (s: Shop) =
 
   const trend = React.useMemo(() => {
     const ids = data.slice(0, 5).map((s) => s.id)
-    const fns = Object.fromEntries(ids.map((id) => [id, (x: (typeof periodSales)[number]) => (x.boutiqueId === id ? documentTotals(x.items).total : 0)]))
+    const fns = Object.fromEntries(ids.map((id) => [id, (x: (typeof periodSales)[number]) => (x.boutiqueId === id ? x.total : 0)]))
     return bucketByPeriod(periodSales.filter((s) => ids.includes(s.boutiqueId)), (s) => s.date, fns, period)
   }, [data, periodSales, period])
 
@@ -299,6 +301,7 @@ function PerformanceTab({ onEdit, onTargets, canDelete }: { onEdit?: (s: Shop) =
 function TargetsTab({ year, onYearChange, onEdit }: { year: number; onYearChange: (y: number) => void; onEdit?: (shopId?: string) => void }) {
   const { shops } = useScopedData(["shops"])
   const sales = useStore((s) => s.sales)
+  const invoices = useStore((s) => s.invoices)
   const targets = useStore((s) => s.shopTargets)
   const [focus, setFocus] = React.useState<string>("all")
   const currentPeriod = format(new Date(), "yyyy-MM")
@@ -306,13 +309,13 @@ function TargetsTab({ year, onYearChange, onEdit }: { year: number; onYearChange
 
   const realized = React.useMemo(() => {
     const m = new Map<string, number>()
-    sales.forEach((s) => {
-      if (s.status === "annulee" || s.status === "brouillon" || !s.date.startsWith(String(year))) return
-      const key = `${s.boutiqueId}|${s.date.slice(0, 7)}`
-      m.set(key, (m.get(key) ?? 0) + documentTotals(s.items).total)
+    revenueDocs(sales, invoices).forEach((d) => {
+      if (!d.date.startsWith(String(year))) return
+      const key = `${d.boutiqueId}|${d.date.slice(0, 7)}`
+      m.set(key, (m.get(key) ?? 0) + d.total)
     })
     return m
-  }, [sales, year])
+  }, [sales, invoices, year])
 
   const periods = MONTHS_FR.map((_, i) => `${year}-${String(i + 1).padStart(2, "0")}`)
   const rows = shops.map((shop) => {

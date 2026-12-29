@@ -22,7 +22,7 @@ begin
     'warehouses', 'shops', 'shop_targets', 'employees', 'categories', 'products', 'clients', 'prospects',
     'opportunities', 'quotes', 'sales', 'invoices', 'payments', 'followups', 'stock_levels', 'stock_movements',
     'campaigns', 'promotions', 'appointments', 'events', 'attendance', 'leaves', 'payslips', 'expenses',
-    'journal_entries', 'notifications', 'activity_logs', 'cash_movements', 'inventories', 'inventory_lines'
+    'journal_entries', 'notifications', 'activity_logs', 'cash_movements', 'inventories', 'inventory_lines', 'delivery_notes'
   ] loop
     execute format('alter table public.%I enable row level security', t);
   end loop;
@@ -186,6 +186,10 @@ create policy payments_insert on public.payments for insert to authenticated
         and exists (select 1 from public.invoices i where i.id = payments.invoice_id and i.boutique_id = (select app.my_location())))
   );
 create policy payments_delete on public.payments for delete to authenticated using ((select app.is_admin()));
+
+-- Bons de livraison : visibles si la facture l'est ; écrits uniquement par create_delivery / delete_delivery
+create policy delivery_notes_select on public.delivery_notes for select to authenticated
+  using (exists (select 1 from public.invoices i where i.id = delivery_notes.invoice_id));
 
 -- -----------------------------------------------------------------------------
 -- Stock (les niveaux ne se modifient que par des mouvements)

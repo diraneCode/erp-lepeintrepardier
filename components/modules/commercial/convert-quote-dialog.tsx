@@ -12,11 +12,12 @@ import { formatDate, formatMoney } from "@/lib/format"
 import { paymentMethod } from "@/lib/labels"
 import { advanceTotals, sectionTotals } from "@/lib/proforma"
 import { useStore } from "@/lib/store"
-import type { Invoice, Quote } from "@/lib/types"
+import type { DeliveryMode, Invoice, Quote } from "@/lib/types"
 
 /**
  * Transformer une proforma en facture : on choisit la boutique dont le stock est
- * sorti, et on rappelle ce que la facture reprendra (remises, avances).
+ * sorti et quand il sort (à l'émission ou par bons de livraison), et on rappelle ce que
+ * la facture reprendra (remises, avances).
  */
 export function ConvertQuoteDialog({
   quote,
@@ -32,16 +33,19 @@ export function ConvertQuoteDialog({
   const { shopOptions, productById } = useLookups(["shopOptions", "productById"])
   const me = useCurrentUser()
   // Choix de l'utilisateur pour cette proforma ; par défaut sa boutique, sinon la première
-  const [picked, setPicked] = React.useState<{ quoteId: string; shop: string } | null>(null)
+  const [picked, setPicked] = React.useState<{ quoteId: string; shop?: string; mode?: DeliveryMode } | null>(null)
   const defaultShop = shopOptions.find((s) => s.value === me?.locationId)?.value ?? shopOptions[0]?.value ?? ""
-  const shop = picked && picked.quoteId === quote?.id ? picked.shop : defaultShop
-  const setShop = (v: string) => quote && setPicked({ quoteId: quote.id, shop: v })
+  const mine = picked && picked.quoteId === quote?.id ? picked : null
+  const shop = mine?.shop ?? defaultShop
+  const mode: DeliveryMode = mine?.mode ?? "immediate"
+  const setShop = (v: string) => quote && setPicked({ ...mine, quoteId: quote.id, shop: v })
+  const setMode = (v: DeliveryMode) => quote && setPicked({ ...mine, quoteId: quote.id, mode: v })
 
   if (!quote) return null
   const t = sectionTotals(quote.items)
   const adv = advanceTotals(t.total, quote.advances)
   const products = quote.items.filter((i) => i.productId)
-  const short = shop ? stockShortage(quote.items, shop, stockLevels, undefined, (id) => productById.get(id)?.name ?? "Produit") : null
+  const short = shop && mode === "immediate" ? stockShortage(quote.items, shop, stockLevels, undefined, (id) => productById.get(id)?.name ?? "Produit") : null
 
   return (
     <FormDialog
@@ -53,7 +57,7 @@ export function ConvertQuoteDialog({
       onSubmit={async (e) => {
         e.preventDefault()
         if (!shop) return
-        const inv = await convert(quote.id, shop)
+        const inv = await convert(quote.id, shop, products.length ? mode : "immediate")
         if (inv) onDone(inv)
       }}
     >
@@ -66,17 +70,30 @@ export function ConvertQuoteDialog({
               {shopOptions.map((s) => <SelectItem key={s.value} value={s.value}>{s.label}</SelectItem>)}
             </SelectContent>
           </Select>
-          <span className="text-xs text-muted-foreground">
-            {products.length
-              ? `Les ${products.length} produit(s) du catalogue sortent du stock de cette boutique ; les lignes libres (main d'œuvre, prestations) n'y touchent pas.`
-              : "Aucun produit du catalogue : le stock n'est pas touché."}
-          </span>
-          {short && (
-            <p className="flex items-start gap-2 rounded-md bg-warning/10 p-2 text-xs text-warning">
-              <LuTriangleAlert className="mt-0.5 shrink-0" /> Stock insuffisant dans cette boutique : {short}
-            </p>
-          )}
+          {products.length === 0 && <span className="text-xs text-muted-foreground">Aucun produit du catalogue : le stock n&apos;est pas touché.</span>}
         </div>
+        {products.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="font-medium">Livraison des produits</span>
+            <Select value={mode} onValueChange={(v) => setMode(v as DeliveryMode)}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="immediate">En une fois, à l&apos;émission de la facture</SelectItem>
+                <SelectItem value="livraisons">Au fil du chantier, par bons de livraison</SelectItem>
+              </SelectContent>
+            </Select>
+            <span className="text-xs text-muted-foreground">
+              {mode === "immediate"
+                ? `Les ${products.length} produit(s) du catalogue sortent tout de suite du stock de cette boutique ; les lignes libres (main d'œuvre, prestations) n'y touchent pas.`
+                : "Rien ne sort du stock à la création : chaque bon de livraison (depuis la facture) sort les quantités livrées, jusqu'au total facturé."}
+            </span>
+            {short && (
+              <p className="flex items-start gap-2 rounded-md bg-warning/10 p-2 text-xs text-warning">
+                <LuTriangleAlert className="mt-0.5 shrink-0" /> Stock insuffisant dans cette boutique : {short}
+              </p>
+            )}
+          </div>
+        )}
         <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 rounded-lg bg-muted/60 p-3">
           {t.remises !== 0 && (
             <>
@@ -99,7 +116,7 @@ export function ConvertQuoteDialog({
         </dl>
         {adv.advances > 0 && (
           <div className="flex flex-col gap-1">
-            <span className="text-xs text-muted-foreground">Chaque avance devient un encaissement de la facture (caisse et comptabilité à sa date) :</span>
+            <span className="text-xs text-muted-foreground">Avances déjà enregistrées en caisse et en comptabilité à leur réception : elles deviennent des règlements de la facture, sans nouvelle entrée en caisse.</span>
             <ul className="flex flex-col divide-y rounded-lg border text-xs">
               {(quote.advances ?? []).map((a, k) => (
                 <li key={k} className="flex justify-between gap-3 px-3 py-1.5">

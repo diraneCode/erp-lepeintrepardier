@@ -35,6 +35,7 @@ import { UrlActions } from "@/components/shared/url-actions"
 import { DocumentLines, toDocumentClient, toDocumentLines } from "@/components/modules/commercial/document-lines"
 import { InvoiceFormDialog } from "@/components/modules/billing/invoice-form"
 import { PaymentFormDialog } from "@/components/modules/billing/payment-form"
+import { InvoiceDeliveries } from "@/components/modules/billing/invoice-deliveries"
 import { useFilters, type FilterConfig } from "@/hooks/use-filters"
 import { useLookups } from "@/hooks/use-lookups"
 import { useAccess, useModuleAccess, useScopedData } from "@/hooks/use-access"
@@ -383,13 +384,23 @@ function InvoicesTab({ tabs, tab }: { tabs: React.ReactNode; tab: string }) {
                   { label: "Date de facture", value: formatDate(viewing.date) },
                   { label: "Échéance", value: `${formatDate(viewing.dueDate)}${viewing.overdueDays ? ` (${viewing.overdueDays} j de retard)` : ""}` },
                   { label: "Boutique", value: shopName(viewing.boutiqueId) },
-                  { label: "Origine", value: viewing.saleId ? "Point de vente (stock sorti par la vente)" : viewing.quoteId ? "Proforma (stock sorti par la facture)" : "Saisie directe (stock sorti par la facture)" },
+                  {
+                    label: "Origine",
+                    value: viewing.saleId
+                      ? "Point de vente (stock sorti par la vente)"
+                      : `${viewing.quoteId ? "Proforma" : "Saisie directe"} (stock sorti ${viewing.deliveryMode === "livraisons" ? "par les bons de livraison" : "par la facture"})`,
+                  },
                 ]}
               />
             </DetailSection>
             <DetailSection title="Lignes">
               <DocumentLines items={viewing.items} paid={viewing.amountPaid} />
             </DetailSection>
+            {viewing.deliveryMode === "livraisons" && !viewing.saleId && (
+              <DetailSection title="Livraisons">
+                <InvoiceDeliveries invoice={viewing} canWrite={acc.write} />
+              </DetailSection>
+            )}
             <DetailSection title={`Encaissements (${viewingPayments.length})`}>
               {viewingPayments.length === 0 ? (
                 <p className="text-sm text-muted-foreground">Aucun encaissement enregistré.</p>

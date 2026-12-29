@@ -255,6 +255,30 @@ create table if not exists public.payments (
   reference text not null
 );
 create index if not exists payments_invoice_idx on public.payments (invoice_id);
+-- Vrai pour un règlement repris d'une avance de proforma : l'argent est déjà entré (caisse, 4191)
+alter table public.payments add column if not exists from_advance boolean not null default false;
+
+-- Facture livrée en plusieurs fois (chantier) : le stock sort à chaque bon de livraison,
+-- et non à l'émission de la facture.
+alter table public.invoices add column if not exists delivery_mode text not null default 'immediate'
+  check (delivery_mode in ('immediate', 'livraisons'));
+
+-- Bons de livraison d'une facture : chaque bon sort ses quantités du stock de la boutique
+-- de la facture, à sa date. Écritures uniquement par create_delivery / delete_delivery.
+create table if not exists public.delivery_notes (
+  id text primary key default gen_random_uuid()::text,
+  number text not null unique,
+  invoice_id text not null references public.invoices (id) on delete restrict,
+  date date not null default ((now() at time zone 'Africa/Douala')::date),
+  created_at timestamp not null default (now() at time zone 'Africa/Douala'),
+  location_id text not null,
+  -- [{ productId, quantity }]
+  items jsonb not null default '[]'::jsonb,
+  received_by text,
+  note text,
+  user_id text
+);
+create index if not exists delivery_notes_invoice_idx on public.delivery_notes (invoice_id, date);
 
 create table if not exists public.followups (
   id text primary key default gen_random_uuid()::text,
@@ -523,7 +547,7 @@ create table if not exists public.cash_movements (
   created_at timestamp not null default (now() at time zone 'Africa/Douala'),
   location_id text not null,
   direction text not null check (direction in ('entree', 'sortie')),
-  kind text not null check (kind in ('vente', 'encaissement', 'apport', 'autre_entree', 'depense', 'versement_banque', 'annulation', 'autre_sortie')),
+  kind text not null check (kind in ('vente', 'encaissement', 'avance', 'apport', 'autre_entree', 'depense', 'versement_banque', 'annulation', 'autre_sortie')),
   amount numeric(16, 2) not null check (amount > 0),
   label text not null,
   reference text,
@@ -544,6 +568,12 @@ create index if not exists cash_movements_date_idx on public.cash_movements (dat
 create index if not exists cash_movements_payment_idx on public.cash_movements (payment_id) where payment_id is not null;
 create index if not exists cash_movements_expense_idx on public.cash_movements (expense_id) where expense_id is not null;
 create index if not exists cash_movements_sale_idx on public.cash_movements (sale_id) where sale_id is not null;
+-- Mise à niveau : avances de proforma reçues en caisse (type « avance », liées à leur proforma)
+alter table public.cash_movements add column if not exists quote_id text references public.quotes (id) on delete set null;
+create index if not exists cash_movements_quote_idx on public.cash_movements (quote_id) where quote_id is not null;
+alter table public.cash_movements drop constraint if exists cash_movements_kind_check;
+alter table public.cash_movements add constraint cash_movements_kind_check
+  check (kind in ('vente', 'encaissement', 'avance', 'apport', 'autre_entree', 'depense', 'versement_banque', 'annulation', 'autre_sortie'));
 
 -- -----------------------------------------------------------------------------
 -- Notifications & journal d'activité

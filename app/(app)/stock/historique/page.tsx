@@ -43,6 +43,7 @@ import { cn } from "@/lib/utils"
 const SOURCES = {
   vente: "Vente",
   facture: "Facture",
+  livraison: "Bon de livraison",
   inventaire: "Inventaire",
   fiche: "Fiche produit",
   manuel: "Saisie manuelle",
@@ -52,6 +53,7 @@ type Source = keyof typeof SOURCES
 function sourceOf(m: StockMovement): Source {
   if (["Vente comptoir", "Modification de vente", "Annulation de vente"].includes(m.reason)) return "vente"
   if (["Vente sur facture", "Modification de facture", "Annulation de facture", "Suppression de facture"].includes(m.reason)) return "facture"
+  if (m.reason.startsWith("Livraison BL-") || m.reason.startsWith("Annulation livraison BL-")) return "livraison"
   if (m.reason.startsWith("Inventaire ") && m.reference && m.reason.startsWith(`Inventaire ${m.reference}`)) return "inventaire"
   if (m.reason === "Mise à jour depuis la fiche produit") return "fiche"
   return "manuel"
@@ -404,10 +406,11 @@ function MovementDetail({
   const p = productById.get(m.productId)
   // Le document lié n'est chargé qu'à l'ouverture du détail
   const sales = useCollection("sales", m.source === "vente")
-  const invoices = useCollection("invoices", m.source === "facture")
+  // Livraison : la référence est la facture livrée
+  const invoices = useCollection("invoices", m.source === "facture" || m.source === "livraison")
   const inventories = useCollection("inventories", m.source === "inventaire")
   const sale = m.reference && m.source === "vente" ? sales.find((s) => s.number === m.reference) : undefined
-  const invoice = m.reference && m.source === "facture" ? invoices.find((i) => i.number === m.reference) : undefined
+  const invoice = m.reference && (m.source === "facture" || m.source === "livraison") ? invoices.find((i) => i.number === m.reference) : undefined
   const inventory = m.reference && m.source === "inventaire" ? inventories.find((i) => i.number === m.reference) : undefined
 
   // Mouvements voisins du même produit sur les mêmes sites

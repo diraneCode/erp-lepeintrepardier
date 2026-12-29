@@ -10,6 +10,7 @@ export const ACCOUNTS: Account[] = [
   { code: "311", name: "Marchandises", class: 3 },
   { code: "401", name: "Fournisseurs", class: 4 },
   { code: "411", name: "Clients", class: 4 },
+  { code: "4191", name: "Clients, avances et acomptes reçus", class: 4 },
   { code: "421", name: "Personnel, rémunérations dues", class: 4 },
   { code: "431", name: "Sécurité sociale (CNPS)", class: 4 },
   { code: "4441", name: "État, impôts sur salaires", class: 4 },

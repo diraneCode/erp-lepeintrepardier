@@ -372,6 +372,7 @@ export const POSITIONS: { label: string; department: import("@/lib/types").Depar
 export const cashKind: LabelMap<CashKind> = {
   vente: { label: "Vente comptoir", tone: "success" },
   encaissement: { label: "Règlement client", tone: "success" },
+  avance: { label: "Avance client", tone: "success" },
   apport: { label: "Approvisionnement", tone: "info" },
   autre_entree: { label: "Autre entrée", tone: "info" },
   depense: { label: "Dépense", tone: "warning" },

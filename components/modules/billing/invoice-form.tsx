@@ -29,6 +29,8 @@ const schema = z
     notes: z.string().optional(),
     /** Vente facturée : c'est elle qui sort le stock, pas la facture */
     saleId: z.string(),
+    /** immediate : stock sorti à l'émission ; livraisons : à chaque bon de livraison */
+    deliveryMode: z.enum(["immediate", "livraisons"]),
   })
   .refine((v) => v.dueDate >= v.date, { path: ["dueDate"], message: "L'échéance doit suivre la date de facture" })
 type FormValues = z.infer<typeof schema>
@@ -42,6 +44,7 @@ const defaults = (inv?: Invoice): FormValues => ({
   items: inv?.items ?? [{ ...emptyLine }],
   notes: inv?.notes ?? "",
   saleId: inv?.saleId ?? "",
+  deliveryMode: inv?.deliveryMode ?? "immediate",
 })
 
 function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boolean; onOpenChange: (o: boolean) => void; invoice?: Invoice }) {
@@ -57,7 +60,7 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
   const issued = !!invoice && invoice.status !== "brouillon"
   const form = useForm<FormValues>({ resolver: zodResolver(schema), defaultValues: defaults(invoice) })
 
-  const [boutiqueId, clientId, saleId] = useWatch({ control: form.control, name: ["boutiqueId", "clientId", "saleId"] })
+  const [boutiqueId, clientId, saleId, deliveryMode] = useWatch({ control: form.control, name: ["boutiqueId", "clientId", "saleId", "deliveryMode"] })
   // Ventes validées du client, pas encore facturées : à facturer telles quelles plutôt que ressaisies
   const sales = useCollection("sales", open && !invoice)
   const openSales = React.useMemo(
@@ -81,7 +84,8 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
   }, [saleId, openSales, invoice, form])
   const fromSale = !!invoice?.saleId || !!saleId
   // Stock suivi par la facture : facture d'une vente (stock porté par la vente) et anciennes factures émises exclues
-  const tracksStock = !fromSale && (!invoice || invoice.status === "brouillon" || !!invoice.stockMoved)
+  // Facture « livraisons » : ce sont ses bons de livraison qui sortent le stock
+  const tracksStock = !fromSale && deliveryMode !== "livraisons" && (!invoice || invoice.status === "brouillon" || !!invoice.stockMoved)
   // Modification : les quantités déjà sorties par cette facture restent disponibles pour elle
   const stockCredit = React.useMemo(
     () => (invoice?.stockMoved && invoice.boutiqueId === boutiqueId ? productQuantities(invoice.items) : undefined),
@@ -109,7 +113,7 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
     } else {
       const number = nextNumber("FAC", useStore.getState().invoices)
       const { saleId: sid, ...rest } = values
-      if (!(await createInvoice({ ...rest, id: uid("f"), number, amountPaid: 0, ...(sid ? { saleId: sid } : {}) }))) return
+      if (!(await createInvoice({ ...rest, ...(sid ? { saleId: sid, deliveryMode: "immediate" as const } : {}), id: uid("f"), number, amountPaid: 0 }))) return
       toast.success(values.status === "brouillon" ? "Brouillon enregistré" : "Facture émise", { description: number })
     }
     onOpenChange(false)
@@ -125,7 +129,9 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
           ? "Facture d'une vente : la vente a déjà sorti les produits du stock, la facture n'y touche pas. Les produits et quantités viennent de la vente."
           : issued
             ? "L'écriture de vente sera recalculée. Le total ne peut pas descendre sous le montant déjà encaissé."
-            : "À l'émission, les produits sortent du stock de la boutique et l'écriture de vente est générée."
+            : deliveryMode === "livraisons"
+              ? "Facture livrée au fil du chantier : rien ne sort du stock à l'émission, chaque bon de livraison sort les quantités livrées."
+              : "À l'émission, les produits sortent du stock de la boutique et l'écriture de vente est générée."
       }
       onSubmit={onSubmit}
       size="xl"
@@ -139,6 +145,20 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
             <DateField control={form.control} name="date" label="Date de facture" required />
             <DateField control={form.control} name="dueDate" label="Échéance" required />
             <SelectField control={form.control} name="boutiqueId" label="Boutique" required options={shopOptions} disabled={fromSale} />
+            {!fromSale && (
+              <SelectField
+                control={form.control}
+                name="deliveryMode"
+                label="Livraison des produits"
+                required
+                disabled={issued}
+                options={[
+                  { value: "immediate", label: "En une fois, à l'émission" },
+                  { value: "livraisons", label: "Par bons de livraison (chantier)" },
+                ]}
+                className="sm:col-span-2"
+              />
+            )}
             {!invoice && (openSales.length > 0 || !!saleId) && (
               <ComboboxField
                 control={form.control}
