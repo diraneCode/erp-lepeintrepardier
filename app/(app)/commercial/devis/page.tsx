@@ -32,6 +32,7 @@ import { StatusBadge } from "@/components/shared/status-badge"
 import { UrlActions } from "@/components/shared/url-actions"
 import { QuoteFormDialog } from "@/components/modules/commercial/quote-form"
 import { ProformaView, toProformaDocument } from "@/components/modules/commercial/proforma-view"
+import { ConvertQuoteDialog } from "@/components/modules/commercial/convert-quote-dialog"
 import { useFilters, type FilterConfig } from "@/hooks/use-filters"
 import { useLookups } from "@/hooks/use-lookups"
 import { useAccess, useModuleAccess, useScopedData } from "@/hooks/use-access"
@@ -43,7 +44,7 @@ import { nextProformaNumber } from "@/lib/proforma"
 import { formatDate, formatMoney, formatNumber, formatPercent, toISODate } from "@/lib/format"
 import { quoteStatus, toOptions } from "@/lib/labels"
 import { uid, useStore } from "@/lib/store"
-import type { Quote } from "@/lib/types"
+import type { Invoice, Quote } from "@/lib/types"
 
 type Row = Quote & { total: number; expired: boolean }
 
@@ -55,7 +56,7 @@ export default function QuotesPage() {
   const updateMany = useStore((s) => s.updateMany)
   const add = useStore((s) => s.add)
   const remove = useStore((s) => s.remove)
-  const convert = useStore((s) => s.convertQuoteToInvoice)
+  const [toConvert, setToConvert] = useTransientState<Quote | null>(null)
   const { clientName, clientById, employeeName, employeeOptions, clientOptions, productById } = useLookups(["clientName", "clientById", "employeeName", "employeeOptions", "clientOptions", "productById"])
 
   const [formOpen, setFormOpen] = useTransientState(false)
@@ -125,15 +126,14 @@ export default function QuotesPage() {
     toast.success("Devis dupliqué", { description: number })
   }
 
-  const toInvoice = async (q: Quote) => {
-    const inv = await convert(q.id)
-    if (inv) {
-      toast.success("Facture créée", {
-        description: inv.number,
-        action: { label: "Voir", onClick: () => router.push(`/facturation?q=${inv.number}`) },
-      })
-      setViewing(null)
-    }
+  const toInvoice = (q: Quote) => setToConvert(q)
+  const onConverted = (inv: Invoice) => {
+    toast.success("Facture créée", {
+      description: inv.amountPaid ? `${inv.number} · avances reprises : ${formatMoney(inv.amountPaid)}` : inv.number,
+      action: { label: "Voir", onClick: () => router.push(`/facturation?q=${inv.number}`) },
+    })
+    setToConvert(null)
+    setViewing(null)
   }
 
   const columns: Column<Row>[] = [
@@ -306,6 +306,7 @@ export default function QuotesPage() {
           setViewing(null)
         }}
       />
+      <ConvertQuoteDialog quote={toConvert} onOpenChange={(o) => !o && setToConvert(null)} onDone={onConverted} />
     </Page>
   )
 }

@@ -52,7 +52,7 @@ interface Actions {
   /** Supprime des factures avec leurs règlements, écritures et relances */
   deleteInvoices: (ids: string[]) => Promise<boolean>
   recordPayment: (payment: Payment) => Promise<boolean>
-  convertQuoteToInvoice: (quoteId: string) => Promise<Invoice | null>
+  convertQuoteToInvoice: (quoteId: string, boutiqueId?: string) => Promise<Invoice | null>
   createStockMovement: (movement: StockMovement) => Promise<boolean>
   /** Plusieurs produits en une seule opération : tout est enregistré, ou rien */
   createStockMovements: (movements: StockMovement[]) => Promise<boolean>
@@ -558,9 +558,10 @@ const rawActions: Actions = {
     return ok
   },
 
-  convertQuoteToInvoice: async (quoteId) => {
-    const { data, error } = await getSupabase().rpc("convert_quote_to_invoice", { p_quote_id: quoteId })
-    refresh("quotes", "invoices", "stockLevels", "stockMovements")
+  convertQuoteToInvoice: async (quoteId, boutiqueId) => {
+    const { data, error } = await getSupabase().rpc("convert_quote_to_invoice", { p_quote_id: quoteId, p_boutique: boutiqueId ?? null })
+    // Avances reprises en règlements : caisse et écritures changent aussi
+    refresh("quotes", "invoices", "payments", "stockLevels", "stockMovements", "cashMovements", "journalEntries")
     if (error) {
       fail(error)
       return null

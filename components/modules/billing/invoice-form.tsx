@@ -21,7 +21,7 @@ import { lazyDialog } from "@/components/shared/lazy-dialog"
 const schema = z
   .object({
     clientId: z.string().min(1, "Client requis"),
-    boutiqueId: z.string().min(1, "Point de vente requis"),
+    boutiqueId: z.string().min(1, "Boutique requise"),
     date: z.string().min(1, "Date requise"),
     dueDate: z.string().min(1, "Échéance requise"),
     status: z.enum(["brouillon", "emise"]),
@@ -138,7 +138,7 @@ function InvoiceFormDialogContent({ open, onOpenChange, invoice }: { open: boole
             <SelectField control={form.control} name="status" label="Statut" required disabled={issued} options={[{ value: "brouillon", label: "Brouillon" }, { value: "emise", label: "Émise" }]} />
             <DateField control={form.control} name="date" label="Date de facture" required />
             <DateField control={form.control} name="dueDate" label="Échéance" required />
-            <SelectField control={form.control} name="boutiqueId" label="Point de vente" required options={shopOptions} disabled={fromSale} />
+            <SelectField control={form.control} name="boutiqueId" label="Boutique" required options={shopOptions} disabled={fromSale} />
             {!invoice && (openSales.length > 0 || !!saleId) && (
               <ComboboxField
                 control={form.control}

@@ -105,7 +105,7 @@ function InvoicesTab({ tabs, tab }: { tabs: React.ReactNode; tab: string }) {
       facets: [
         { id: "status", label: "Statut", options: toOptions(invoiceStatus), accessor: (r) => r.displayStatus },
         { id: "client", label: "Client", options: acc.global ? clientOptions : clientOptions.filter((o) => invoicedClients.has(o.value)), accessor: (r) => r.clientId },
-        ...(acc.global ? [{ id: "shop", label: "Point de vente", options: shopOptions, accessor: (r: Row) => r.boutiqueId }] : []),
+        ...(acc.global ? [{ id: "shop", label: "Boutique", options: shopOptions, accessor: (r: Row) => r.boutiqueId }] : []),
         {
           id: "aging",
           label: "Retard",
@@ -207,7 +207,7 @@ function InvoicesTab({ tabs, tab }: { tabs: React.ReactNode; tab: string }) {
       exportType: "date",
       hideOnMobile: true,
     },
-    { id: "shop", header: "Point de vente", accessor: (r) => shopName(r.boutiqueId), hideOnMobile: true, defaultHidden: true },
+    { id: "shop", header: "Boutique", accessor: (r) => shopName(r.boutiqueId), hideOnMobile: true, defaultHidden: true },
     { id: "total", header: "Montant", accessor: (r) => r.total, cell: (r) => formatMoney(r.total), align: "right", exportType: "money", footer: (rs) => formatMoney(rs.reduce((s, r) => s + r.total, 0)) },
     { id: "paid", header: "Réglé", accessor: (r) => r.amountPaid, cell: (r) => formatMoney(r.amountPaid), align: "right", exportType: "money", hideOnMobile: true, footer: (rs) => formatMoney(rs.reduce((s, r) => s + r.amountPaid, 0)) },
     {
@@ -382,8 +382,8 @@ function InvoicesTab({ tabs, tab }: { tabs: React.ReactNode; tab: string }) {
                 items={[
                   { label: "Date de facture", value: formatDate(viewing.date) },
                   { label: "Échéance", value: `${formatDate(viewing.dueDate)}${viewing.overdueDays ? ` (${viewing.overdueDays} j de retard)` : ""}` },
-                  { label: "Point de vente", value: shopName(viewing.boutiqueId) },
-                  { label: "Origine", value: viewing.saleId ? "Vente boutique" : viewing.quoteId ? "Devis accepté" : "Saisie manuelle" },
+                  { label: "Boutique", value: shopName(viewing.boutiqueId) },
+                  { label: "Origine", value: viewing.saleId ? "Point de vente (stock sorti par la vente)" : viewing.quoteId ? "Proforma (stock sorti par la facture)" : "Saisie directe (stock sorti par la facture)" },
                 ]}
               />
             </DetailSection>

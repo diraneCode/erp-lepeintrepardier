@@ -9,9 +9,13 @@ export function lineSubtotal(item: LineItem) {
   return item.quantity * item.unitPrice * (1 - item.discount / 100)
 }
 
-/** Totaux d'un document : le total est le montant après remises. */
+/**
+ * Totaux d'un document : le total est le montant après remises. Les remises
+ * regroupent les pourcentages par ligne et les lignes de remise (montant négatif,
+ * rubrique « Remises » des proformas).
+ */
 export function documentTotals(items: LineItem[]) {
-  const gross = items.reduce((s, i) => s + i.quantity * i.unitPrice, 0)
+  const gross = items.reduce((s, i) => s + (i.unitPrice > 0 ? i.quantity * i.unitPrice : 0), 0)
   const total = items.reduce((s, i) => s + lineSubtotal(i), 0)
   return {
     gross: Math.round(gross),

@@ -216,8 +216,8 @@ export default function SalesPage() {
       <Tabs value={tab} onValueChange={setTab} className="gap-6">
         <PageHeader
           icon={LuShoppingCart}
-          title="Ventes"
-          description="Suivi des ventes par boutique, vendeur, canal et mode de paiement."
+          title="Point de vente"
+          description="Ventes comptoir en boutique : le client est présent, les articles sortent du stock à la validation."
           actions={
             <>
               <TabsList>
@@ -259,7 +259,15 @@ export default function SalesPage() {
             </ChartCard>
           </div>
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
-            <ChartCard title="Meilleurs produits" description="CA et quantités vendues sur la période">
+            <ChartCard
+              title="Meilleurs produits"
+              description="CA et quantités vendues sur la période"
+              action={
+                <Button variant="ghost" size="sm" onClick={() => setTab("produits")}>
+                  Voir tous les produits
+                </Button>
+              }
+            >
               <RankingBars items={topProducts} />
             </ChartCard>
             <Card className="xl:col-span-2">

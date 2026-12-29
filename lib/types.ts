@@ -167,6 +167,8 @@ export interface Advance {
   label: string
   date: string
   amount: number
+  /** Mode de paiement de l'avance (espèces par défaut) */
+  method?: Exclude<PaymentMethod, "credit">
 }
 
 /* ---------- Ventes & facturation ---------- */

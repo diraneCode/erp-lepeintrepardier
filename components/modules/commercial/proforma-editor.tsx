@@ -11,7 +11,7 @@ import { Combobox } from "@/components/forms/fields"
 import { useLookups } from "@/hooks/use-lookups"
 import { lineSubtotal } from "@/lib/calc"
 import { formatMoney, toISODate } from "@/lib/format"
-import { productUnit } from "@/lib/labels"
+import { paymentMethod, productUnit } from "@/lib/labels"
 import { effectivePrice } from "@/lib/products"
 import { RATE_BASE_LABEL, SECTION_LABEL, SECTIONS, advanceTotals, amountInWords, computedQuantity, discountFromRate, sectionOf, sectionTotals } from "@/lib/proforma"
 import type { Advance, LineItem, LineSection, SurfaceRow } from "@/lib/types"
@@ -345,17 +345,30 @@ export function ProformaEditor({
           <span className="tabular">{formatMoney(paid.advances)}</span>
         </div>
         {advancesArray.fields.length > 0 && (
-          <div className="hidden grid-cols-[minmax(0,1fr)_150px_130px_32px] gap-2 px-1 text-xs font-medium text-muted-foreground md:grid">
+          <div className="hidden grid-cols-[minmax(0,1fr)_150px_150px_130px_32px] gap-2 px-1 text-xs font-medium text-muted-foreground md:grid">
             <span>Libellé</span>
             <span>Date</span>
+            <span>Mode</span>
             <span className="text-right">Montant</span>
             <span />
           </div>
         )}
         {advancesArray.fields.map((f, i) => (
-          <div key={f.id} className="grid grid-cols-2 items-start gap-2 rounded-lg border p-3 md:grid-cols-[minmax(0,1fr)_150px_130px_32px] md:border-0 md:p-0">
+          <div key={f.id} className="grid grid-cols-2 items-start gap-2 rounded-lg border p-3 md:grid-cols-[minmax(0,1fr)_150px_150px_130px_32px] md:border-0 md:p-0">
             <Controller control={control} name={`advances.${i}.label`} render={({ field, fieldState }) => <Input {...field} aria-label="Libellé" placeholder="Ex : Avance à la commande" aria-invalid={fieldState.invalid} className="col-span-2 md:col-span-1" />} />
             <Controller control={control} name={`advances.${i}.date`} render={({ field, fieldState }) => <Input type="date" {...field} aria-label="Date de l'avance" aria-invalid={fieldState.invalid} />} />
+            <Controller
+              control={control}
+              name={`advances.${i}.method`}
+              render={({ field }) => (
+                <Select value={field.value ?? "especes"} onValueChange={field.onChange}>
+                  <SelectTrigger aria-label="Mode de paiement de l'avance" className="w-full"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {(["especes", "mobile_money", "carte", "virement", "cheque"] as const).map((m) => <SelectItem key={m} value={m}>{paymentMethod[m]}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              )}
+            />
             <Controller
               control={control}
               name={`advances.${i}.amount`}
@@ -373,7 +386,7 @@ export function ProformaEditor({
           variant="outline"
           size="sm"
           className="self-start"
-          onClick={() => advancesArray.append({ label: "Avance client", date: toISODate(new Date()), amount: Number.NaN })}
+          onClick={() => advancesArray.append({ label: "Avance client", date: toISODate(new Date()), amount: Number.NaN, method: "especes" })}
         >
           <LuHandCoins /> Ajouter une avance
         </Button>

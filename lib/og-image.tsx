@@ -26,7 +26,7 @@ const C = {
   warning: "#9a5a06",
 }
 
-const MODULES = ["Ventes", "Facturation", "Stock", "RH & paie", "Comptabilité", "Marketing"]
+const MODULES = ["Point de vente", "Facturation", "Stock", "RH & paie", "Comptabilité", "Marketing"]
 const BARS = [38, 52, 44, 66, 58, 74, 62, 86, 78, 92]
 const ROWS = [
   { ref: "FAC-2026-00412", who: "Bâti Plus Douala", amount: "1 245 000", status: "Payée", ok: true },

@@ -401,6 +401,16 @@ await as("admin", async () => {
   const [{ i }] = await q(`select public.convert_quote_to_invoice($1) as i`, [d.id])
   const [je] = await q(`select lines from public.journal_entries where journal = 'VE' and reference = $1`, [i.number])
   check("proforma remisée → facture au total après remise", je?.lines[0].debit === 90000, JSON.stringify(je))
+  check("proforma → facture : ligne de remise reprise", i.items.some((x) => x.section === "remises" && x.unitPrice === -10000), JSON.stringify(i.items))
+  const pays = await q(`select date::text, amount::int, method, reference from public.payments where invoice_id = $1 order by date`, [i.id])
+  check("proforma → facture : avances reprises en règlements", pays.length === 2 && pays[0].amount === 30000 && pays[0].date === "2026-10-06" && pays[0].method === "especes" && i.amount_paid == 50000 && i.status === "partielle", JSON.stringify({ pays, paid: i.amount_paid, st: i.status }))
+  const cash = await q(`select amount::int from public.cash_movements where kind = 'encaissement' and reference = $1`, [i.number])
+  check("proforma → facture : avances en espèces entrées en caisse", cash.length === 2, JSON.stringify(cash))
+  // Boutique choisie à la conversion (stock et caisse de cette boutique)
+  const [d2] = await q(`insert into public.quotes (number, client_id, date, valid_until, items, status, owner_id, advances) values ('', 'cl1', '2026-10-05', '2026-11-04', $1::jsonb, 'accepte', 'e1', $2::jsonb) returning id`, [line(5000), JSON.stringify([{ label: "Acompte", date: "2026-10-07", amount: 2000, method: "mobile_money" }])])
+  const [{ i: i2 }] = await q(`select public.convert_quote_to_invoice($1, 's2') as i`, [d2.id])
+  const [p2] = await q(`select method from public.payments where invoice_id = $1`, [i2.id])
+  check("proforma → facture : boutique choisie et mode de l'avance", i2.boutique_id === "s2" && p2?.method === "mobile_money", JSON.stringify({ b: i2.boutique_id, p2 }))
 })
 // ------------------------------------------------------------------ Date choisie reprise partout
 {
@@ -473,6 +483,9 @@ check("dépenses : parking et chantier imputés (612 / 605)", acct.p === "612" &
 await db.exec(readFileSync(new URL("11_depenses_et_factures_de_vente.sql", SQL), "utf8"))
 await db.exec(readFileSync(new URL("11_depenses_et_factures_de_vente.sql", SQL), "utf8"))
 check("script 11 exécuté deux fois sans erreur", true)
+await db.exec(readFileSync(new URL("12_proforma_vers_facture.sql", SQL), "utf8"))
+await db.exec(readFileSync(new URL("12_proforma_vers_facture.sql", SQL), "utf8"))
+check("script 12 exécuté deux fois sans erreur", true)
 await as("susp", async () => {
   check("compte suspendu : plus aucun accès", (await q(`select id from public.products`)).length === 0 && (await q(`select id from public.clients`)).length === 0)
 })

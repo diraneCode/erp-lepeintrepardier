@@ -60,7 +60,7 @@ export const NAV: NavGroup[] = [
       { title: "Clients", href: "/commercial/clients", icon: LuUsers, description: "Clients et prospects", keywords: "contacts", module: "clients" },
       { title: "Opportunités", href: "/commercial/opportunites", icon: LuTarget, description: "Pipeline commercial", keywords: "pipeline affaires", module: "opportunites" },
       { title: "Devis", href: "/commercial/devis", icon: LuFileText, description: "Propositions commerciales", keywords: "quotes", module: "devis" },
-      { title: "Ventes", href: "/ventes", icon: LuShoppingCart, description: "Ventes et commandes", keywords: "commandes caisse", module: "ventes" },
+      { title: "Point de vente", href: "/ventes", icon: LuShoppingCart, description: "Ventes comptoir en boutique : client présent, articles remis sur place", keywords: "ventes comptoir caisse pos ticket", module: "ventes" },
       { title: "Facturation", href: "/facturation", icon: LuReceipt, description: "Factures et encaissements", keywords: "factures paiements", module: "facturation" },
     ],
   },
@@ -80,7 +80,7 @@ export const NAV: NavGroup[] = [
       { title: "Historique du stock", href: "/stock/historique", icon: LuHistory, description: "Tous les mouvements de stock, datés et détaillés", keywords: "mouvements entrees sorties transferts tracabilite journal", module: "stock" },
       { title: "Inventaire", href: "/inventaire", icon: LuClipboardCheck, description: "Comptages, écarts et ajustements de stock", keywords: "inventaire comptage ecart ajustement", module: "inventaire" },
       { title: "Magasins", href: "/magasins", icon: LuWarehouse, description: "Entrepôts et dépôts", keywords: "entrepots", module: "magasins" },
-      { title: "Boutiques", href: "/boutiques", icon: LuStore, description: "Points de vente", keywords: "points de vente", module: "boutiques" },
+      { title: "Boutiques", href: "/boutiques", icon: LuStore, description: "Nos boutiques et leurs objectifs", keywords: "magasins boutiques objectifs", module: "boutiques" },
     ],
   },
   {

@@ -19,16 +19,18 @@ import { formatDate, formatMoney, formatNumber, formatPercent } from "@/lib/form
 import { paymentMethod, saleChannel, toOptions } from "@/lib/labels"
 import type { Sale } from "@/lib/types"
 
-/** Une ligne d'article vendue, avec le contexte de sa vente. */
+/** Une ligne d'article vendue ou facturée, avec le contexte de son document. */
 type SoldLine = {
   id: string
-  saleNumber: string
+  /** Vente, ou facture hors vente (saisie directe, proforma convertie) */
+  doc: "vente" | "facture"
+  docNumber: string
   date: string
   boutiqueId: string
   sellerId: string
   clientId: string
-  channel: Sale["channel"]
-  paymentMethod: Sale["paymentMethod"]
+  channel?: Sale["channel"]
+  paymentMethod?: Sale["paymentMethod"]
   /** Article du catalogue, ou `libre:<désignation>` pour une ligne libre */
   key: string
   productId: string
@@ -57,9 +59,11 @@ type ProductRow = {
 }
 
 const FREE = "__libre__"
+const DOCS = { vente: "Vente", facture: "Facture hors vente" } as const
 
 export function SoldProducts() {
-  const { sales } = useScopedData(["sales"])
+  // Ventes et factures du périmètre de l'utilisateur (sa boutique pour une caissière)
+  const { sales, invoices } = useScopedData(["sales", "invoices"])
   const acc = useModuleAccess("ventes")
   const { productById, categoryOptions, categoryName, shopOptions, shopName, employeeOptions, employeeName, clientOptions, clientName } = useLookups([
     "productById",
@@ -74,37 +78,41 @@ export function SoldProducts() {
   ])
   const [viewingKey, setViewingKey] = useTransientState<string | null>(null)
 
-  // Seules les ventes validées comptent (ni brouillons, ni annulations)
-  const lines = React.useMemo<SoldLine[]>(
-    () =>
-      sales
-        .filter((s) => s.status !== "brouillon" && s.status !== "annulee")
-        .flatMap((s) =>
-          s.items.map((i, n) => {
-            const p = i.productId ? productById.get(i.productId) : undefined
-            return {
-              id: `${s.id}:${n}`,
-              saleNumber: s.number,
-              date: s.date,
-              boutiqueId: s.boutiqueId,
-              sellerId: s.sellerId,
-              clientId: s.clientId ?? "",
-              channel: s.channel,
-              paymentMethod: s.paymentMethod,
-              key: i.productId || `libre:${i.description}`,
-              productId: i.productId,
-              label: p?.name ?? (i.productId ? i.description || "Produit supprimé" : `${i.description} (ligne libre)`),
-              categoryId: p?.categoryId ?? FREE,
-              quantity: i.quantity,
-              unitPrice: i.unitPrice,
-              discount: i.discount,
-              amount: lineSubtotal(i),
-              cost: i.quantity * (p?.purchasePrice ?? 0),
-            }
-          })
-        ),
-    [sales, productById]
-  )
+  // Ventes validées et factures hors vente émises (ni brouillons, ni annulations).
+  // La facture d'une vente n'est pas recomptée : ses articles sont ceux de la vente.
+  const lines = React.useMemo<SoldLine[]>(() => {
+    const toLines = (
+      doc: SoldLine["doc"],
+      d: { id: string; number: string; date: string; boutiqueId: string; sellerId?: string; clientId?: string | null; channel?: Sale["channel"]; paymentMethod?: Sale["paymentMethod"]; items: Sale["items"] },
+    ): SoldLine[] =>
+      d.items.map((i, n) => {
+        const p = i.productId ? productById.get(i.productId) : undefined
+        return {
+          id: `${doc}:${d.id}:${n}`,
+          doc,
+          docNumber: d.number,
+          date: d.date,
+          boutiqueId: d.boutiqueId,
+          sellerId: d.sellerId ?? "",
+          clientId: d.clientId ?? "",
+          channel: d.channel,
+          paymentMethod: d.paymentMethod,
+          key: i.productId || `libre:${i.description}`,
+          productId: i.productId,
+          label: p?.name ?? (i.productId ? i.description || "Produit supprimé" : `${i.description} (ligne libre)`),
+          categoryId: p?.categoryId ?? FREE,
+          quantity: i.quantity,
+          unitPrice: i.unitPrice,
+          discount: i.discount,
+          amount: lineSubtotal(i),
+          cost: i.quantity * (p?.purchasePrice ?? 0),
+        }
+      })
+    return [
+      ...sales.filter((s) => s.status !== "brouillon" && s.status !== "annulee").flatMap((s) => toLines("vente", s)),
+      ...invoices.filter((i) => !i.saleId && i.status !== "brouillon" && i.status !== "annulee").flatMap((i) => toLines("facture", i)),
+    ]
+  }, [sales, invoices, productById])
 
   const productOptions = React.useMemo(() => {
     const m = new Map<string, string>()
@@ -114,16 +122,18 @@ export function SoldProducts() {
 
   const config = React.useMemo<FilterConfig<SoldLine>>(
     () => ({
-      search: { placeholder: "Produit, n° de vente, client…", fields: (l) => [l.label, l.saleNumber, l.clientId ? clientName(l.clientId) : "comptoir"] },
-      date: { label: "Date de vente", accessor: (l) => l.date, defaultPreset: "6m" },
+      search: { placeholder: "Produit, n° de vente ou de facture, client…", fields: (l) => [l.label, l.docNumber, l.clientId ? clientName(l.clientId) : "comptoir"] },
+      // Par défaut : depuis le début, pour voir tout ce qui a été vendu ou facturé
+      date: { label: "Date de vente ou de facture", accessor: (l) => l.date },
       facets: [
         { id: "product", label: "Produit", options: productOptions, accessor: (l) => l.key },
+        { id: "doc", label: "Document", options: Object.entries(DOCS).map(([value, label]) => ({ value, label })), accessor: (l) => l.doc },
         { id: "category", label: "Catégorie", options: [...categoryOptions, { value: FREE, label: "Lignes libres" }], accessor: (l) => l.categoryId },
         ...(acc.global ? [{ id: "boutique", label: "Boutique", options: shopOptions, accessor: (l: SoldLine) => l.boutiqueId }] : []),
         ...(acc.scope !== "own" ? [{ id: "seller", label: "Vendeur", options: employeeOptions, accessor: (l: SoldLine) => l.sellerId }] : []),
         { id: "client", label: "Client", options: [{ value: "", label: "Client comptoir" }, ...clientOptions], accessor: (l) => l.clientId },
-        { id: "channel", label: "Canal", options: toOptions(saleChannel), accessor: (l) => l.channel },
-        { id: "payment", label: "Paiement", options: toOptions(paymentMethod), accessor: (l) => l.paymentMethod },
+        { id: "channel", label: "Canal (ventes)", options: toOptions(saleChannel), accessor: (l) => l.channel ?? "" },
+        { id: "payment", label: "Paiement (ventes)", options: toOptions(paymentMethod), accessor: (l) => l.paymentMethod ?? "" },
       ],
       ranges: [
         { id: "quantity", label: "Quantité par ligne", unit: "unités", accessor: (l) => l.quantity },
@@ -145,7 +155,7 @@ export function SoldProducts() {
       r.quantity += l.quantity
       r.amount += l.amount
       r.margin += l.amount - l.cost
-      r.saleSet.add(l.saleNumber)
+      r.saleSet.add(`${l.doc}:${l.docNumber}`)
       r.lines.push(l)
       if (l.date > r.lastDate) r.lastDate = l.date
     }
@@ -153,7 +163,7 @@ export function SoldProducts() {
       ...r,
       sales: saleSet.size,
       avgPrice: r.quantity ? r.amount / r.quantity : 0,
-      lines: r.lines.sort((a, b) => b.date.localeCompare(a.date) || b.saleNumber.localeCompare(a.saleNumber)),
+      lines: r.lines.sort((a, b) => b.date.localeCompare(a.date) || b.docNumber.localeCompare(a.docNumber)),
     }))
   }, [filters.filtered])
 
@@ -163,7 +173,7 @@ export function SoldProducts() {
       quantity: rows.reduce((s, r) => s + r.quantity, 0),
       products: rows.length,
       amount,
-      sales: new Set(filters.filtered.map((l) => l.saleNumber)).size,
+      sales: new Set(filters.filtered.map((l) => `${l.doc}:${l.docNumber}`)).size,
     }
   }, [rows, filters.filtered])
   const topQuantity = React.useMemo(
@@ -186,7 +196,7 @@ export function SoldProducts() {
       exportType: "number",
       footer: (rs) => formatNumber(rs.reduce((s, r) => s + r.quantity, 0)),
     },
-    { id: "sales", header: "Nb ventes", accessor: (r) => r.sales, align: "right", exportType: "number", hideOnMobile: true },
+    { id: "sales", header: "Nb documents", accessor: (r) => r.sales, align: "right", exportType: "number", hideOnMobile: true },
     { id: "avgPrice", header: "Prix moyen", accessor: (r) => r.avgPrice, cell: (r) => formatMoney(r.avgPrice), align: "right", exportType: "money", hideOnMobile: true },
     { id: "amount", header: "CA", accessor: (r) => r.amount, cell: (r) => formatMoney(r.amount), align: "right", exportType: "money", footer: (rs) => formatMoney(rs.reduce((s, r) => s + r.amount, 0)) },
     { id: "margin", header: "Marge brute", accessor: (r) => r.margin, cell: (r) => formatMoney(r.margin), align: "right", exportType: "money", hideOnMobile: true, defaultHidden: true, footer: (rs) => formatMoney(rs.reduce((s, r) => s + r.margin, 0)) },
@@ -201,9 +211,9 @@ export function SoldProducts() {
         </CardContent>
       </Card>
       <StatGrid>
-        <StatCard index={0} label="Quantité vendue" value={formatNumber(k.quantity)} icon={LuBoxes} hint="unités, hors brouillons et annulations" />
+        <StatCard index={0} label="Quantité vendue" value={formatNumber(k.quantity)} icon={LuBoxes} hint="ventes et factures, hors brouillons et annulations" />
         <StatCard index={1} label="Produits vendus" value={formatNumber(k.products)} icon={LuPackage} tone="blue" hint="références distinctes" />
-        <StatCard index={2} label="Ventes concernées" value={formatNumber(k.sales)} icon={LuShoppingBag} tone="orange" />
+        <StatCard index={2} label="Ventes et factures" value={formatNumber(k.sales)} icon={LuShoppingBag} tone="orange" hint="documents concernés" />
         <StatCard index={3} label="Chiffre d'affaires" value={formatMoney(k.amount, { compact: true })} icon={LuCircleDollarSign} tone="green" />
       </StatGrid>
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
@@ -221,7 +231,7 @@ export function SoldProducts() {
               emptyTitle="Aucun produit vendu sur la sélection"
               exportOptions={{
                 filename: "produits-vendus",
-                title: "Quantités vendues par produit",
+                title: "Quantités vendues et facturées par produit",
                 subtitle: filters.describe(),
                 summary: [
                   { label: "Quantité vendue", value: formatNumber(k.quantity) },
@@ -247,7 +257,7 @@ export function SoldProducts() {
               <DescriptionList
                 items={[
                   { label: "Quantité vendue", value: formatNumber(viewing.quantity) },
-                  { label: "Nombre de ventes", value: formatNumber(viewing.sales) },
+                  { label: "Ventes et factures", value: formatNumber(viewing.sales) },
                   { label: "Chiffre d'affaires", value: formatMoney(viewing.amount) },
                   { label: "Prix moyen", value: formatMoney(viewing.avgPrice) },
                   { label: "Marge brute", value: `${formatMoney(viewing.margin)} (${formatPercent(viewing.amount ? (viewing.margin / viewing.amount) * 100 : 0)})` },
@@ -255,13 +265,13 @@ export function SoldProducts() {
                 ]}
               />
             </DetailSection>
-            <DetailSection title={`Détail des ventes (${viewing.lines.length})`}>
+            <DetailSection title={`Détail des ventes et factures (${viewing.lines.length})`}>
               <div className="overflow-x-auto rounded-lg border">
                 <table className="w-full text-sm">
                   <thead className="bg-muted/50 text-xs text-muted-foreground">
                     <tr>
                       <th className="px-3 py-2 text-left font-medium">Date</th>
-                      <th className="px-3 py-2 text-left font-medium">Vente</th>
+                      <th className="px-3 py-2 text-left font-medium">Document</th>
                       <th className="px-3 py-2 text-left font-medium">Client · Boutique</th>
                       <th className="px-3 py-2 text-right font-medium">Qté</th>
                       <th className="px-3 py-2 text-right font-medium">P.U.</th>
@@ -272,10 +282,13 @@ export function SoldProducts() {
                     {viewing.lines.map((l) => (
                       <tr key={l.id}>
                         <td className="px-3 py-2 whitespace-nowrap">{formatDate(l.date)}</td>
-                        <td className="px-3 py-2 font-medium whitespace-nowrap">{l.saleNumber}</td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <div className="font-medium">{l.docNumber}</div>
+                          <div className="text-xs text-muted-foreground">{DOCS[l.doc]}</div>
+                        </td>
                         <td className="px-3 py-2">
                           <div>{clientName(l.clientId || null)}</div>
-                          <div className="text-xs text-muted-foreground">{shopName(l.boutiqueId)} · {employeeName(l.sellerId)}</div>
+                          <div className="text-xs text-muted-foreground">{shopName(l.boutiqueId)}{l.sellerId ? ` · ${employeeName(l.sellerId)}` : ""}</div>
                         </td>
                         <td className="px-3 py-2 text-right font-medium tabular">{formatNumber(l.quantity)}</td>
                         <td className="px-3 py-2 text-right whitespace-nowrap tabular">

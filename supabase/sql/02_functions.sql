@@ -896,13 +896,19 @@ end;
 $$;
 
 -- Proforma acceptée → facture
-create or replace function public.convert_quote_to_invoice(p_quote_id text)
+-- Proforma → facture. La facture reprend toutes les lignes (remises comprises) et sort
+-- ses produits du stock de la boutique choisie. Chaque avance de la proforma devient un
+-- règlement de la facture (à sa date, avec son mode de paiement : caisse et écritures suivent).
+drop function if exists public.convert_quote_to_invoice(text);
+create or replace function public.convert_quote_to_invoice(p_quote_id text, p_boutique text default null)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_quote public.quotes;
   v_client public.clients;
   v_invoice public.invoices;
   v_shop text;
+  v_adv jsonb;
+  v_method text;
 begin
   select * into v_quote from public.quotes where id = p_quote_id for update;
   if not found then raise exception 'Proforma introuvable' using errcode = 'P0002'; end if;
@@ -913,13 +919,29 @@ begin
     raise exception 'Cette proforma a déjà été facturée' using errcode = 'P0001';
   end if;
   select * into v_client from public.clients where id = v_quote.client_id;
-  select s.id into v_shop from public.shops s where s.id = app.my_location();
+  -- Boutique choisie, sinon celle de l'utilisateur, sinon la première
+  select s.id into v_shop from public.shops s where s.id = p_boutique;
+  if p_boutique is not null and v_shop is null then
+    raise exception 'Boutique introuvable' using errcode = 'P0002';
+  end if;
+  if v_shop is null then select s.id into v_shop from public.shops s where s.id = app.my_location(); end if;
   if v_shop is null then select s.id into v_shop from public.shops s order by s.code limit 1; end if;
   insert into public.invoices (number, client_id, boutique_id, date, due_date, items, status, amount_paid, quote_id)
   values ('', v_quote.client_id, v_shop, current_date,
           current_date + case when v_client.type = 'entreprise' then 30 else 7 end,
           v_quote.items, 'emise', 0, v_quote.id)
   returning * into v_invoice;
+  -- Avances déjà versées par le client → règlements de la facture
+  for v_adv in select * from jsonb_array_elements(coalesce(v_quote.advances, '[]'::jsonb)) loop
+    if coalesce((v_adv ->> 'amount')::numeric, 0) > 0 then
+      v_method := coalesce(nullif(v_adv ->> 'method', ''), 'especes');
+      if v_method not in ('especes', 'mobile_money', 'carte', 'virement', 'cheque') then v_method := 'especes'; end if;
+      insert into public.payments (invoice_id, date, amount, method, reference)
+      values (v_invoice.id, coalesce((v_adv ->> 'date')::date, current_date), (v_adv ->> 'amount')::numeric, v_method,
+              'Avance proforma ' || v_quote.number || coalesce(' — ' || nullif(trim(v_adv ->> 'label'), ''), ''));
+    end if;
+  end loop;
+  select * into v_invoice from public.invoices where id = v_invoice.id;
   update public.quotes set status = 'accepte', invoice_id = v_invoice.id where id = v_quote.id;
   perform app.log('Facturation', 'Devis', 'Proforma ' || v_quote.number || ' → ' || v_invoice.number);
   return to_jsonb(v_invoice);
@@ -1751,13 +1773,13 @@ grant usage on schema app to authenticated;
 grant execute on function app.my_employee_id(), app.my_role(), app.my_location(), app.is_admin() to authenticated;
 
 revoke all on function public.employee_directory(), public.create_sale(jsonb, boolean), public.cancel_sale(text), public.update_sale(text, jsonb),
-  public.convert_quote_to_invoice(text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
+  public.convert_quote_to_invoice(text, text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
   public.generate_followups(), public.generate_payslips(text), public.mark_notifications_read(text[]), public.nav_counters(), public.cash_expense(jsonb),
   public.update_cash_movement(text, jsonb), public.delete_cash_movement(text), public.update_expense(text, jsonb), public.delete_expense(text),
   public.create_inventory(jsonb), public.save_inventory_counts(text, jsonb), public.validate_inventory(text), public.cancel_inventory(text),
   public.set_product_stock(text, jsonb), public.update_invoice(text, jsonb), public.delete_invoice(text) from public, anon;
 grant execute on function public.employee_directory(), public.create_sale(jsonb, boolean), public.cancel_sale(text), public.update_sale(text, jsonb),
-  public.convert_quote_to_invoice(text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
+  public.convert_quote_to_invoice(text, text), public.convert_prospect(text), public.complete_followup(text, text, date, text),
   public.generate_followups(), public.generate_payslips(text), public.mark_notifications_read(text[]), public.nav_counters(), public.cash_expense(jsonb),
   public.update_cash_movement(text, jsonb), public.delete_cash_movement(text), public.update_expense(text, jsonb), public.delete_expense(text),
   public.create_inventory(jsonb), public.save_inventory_counts(text, jsonb), public.validate_inventory(text), public.cancel_inventory(text),

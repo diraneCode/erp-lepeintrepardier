@@ -32,6 +32,7 @@ const advanceSchema = z.object({
   label: z.string().trim().min(2, "Libellé requis"),
   date: z.string().min(1, "Date requise"),
   amount: z.number({ error: "Montant requis" }).positive("Doit être positif"),
+  method: z.enum(["especes", "mobile_money", "carte", "virement", "cheque"]).optional(),
 })
 
 const schema = z
